@@ -34,6 +34,7 @@ logger = logging.getLogger("voicerecore.soniox")
 SONIOX_WS_URL = "wss://stt-rt.soniox.com/transcribe-websocket"
 SONIOX_MODELS_URL = "https://api.soniox.com/v1/models"
 DEFAULT_SONIOX_MODEL = "stt-rt-v6"
+DEFAULT_SONIOX_AUTO_HINTS: tuple[str, ...] = ("vi", "en", "ko", "ja", "zh", "th", "fr", "de")
 
 # Official 60 languages supported by Soniox `stt-rt-v6` (verified via GET /v1/models)
 SONIOX_SUPPORTED_ISO: frozenset[str] = frozenset(
@@ -506,8 +507,18 @@ class SonioxRealtimeClient:
                 cfg["language_hints"] = [src_iso]
                 if self.source_lang != "auto":
                     cfg["language_hints_strict"] = True
-            elif tgt_iso:
-                cfg["language_hints"] = [tgt_iso]
+            else:
+                # Multilingual conference auto-detection across all 60 Soniox languages:
+                # supply balanced non-strict hints (including target language) so turn #1
+                # locks onto Vietnamese/English/Korean/Japanese/Chinese instantaneously!
+                auto_hints: list[str] = []
+                for cand in (tgt_iso, *DEFAULT_SONIOX_AUTO_HINTS):
+                    if cand and cand in SONIOX_SUPPORTED_ISO and cand not in auto_hints:
+                        auto_hints.append(cand)
+                        if len(auto_hints) >= 8:
+                            break
+                if auto_hints:
+                    cfg["language_hints"] = auto_hints
             # Enable inline Soniox translation whenever target is supported (and != fixed source)
             if tgt_iso and (self.source_lang == "auto" or src_iso != tgt_iso):
                 cfg["translation"] = {

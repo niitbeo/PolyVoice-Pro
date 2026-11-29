@@ -4,7 +4,25 @@ Tất cả thay đổi đáng chú ý của **DAU Voice Pro** được ghi nhậ
 
 ---
 
-## [1.3.0] — 2026-11-28 *(Bản phát hành chính thức mới nhất)*
+## [1.4.0] — 2026-11-29 *(Bản phát hành chính thức mới nhất)*
+
+### 🌍 Tự Nhận Diện Giọng Nói Cloud API (Auto-LID) & Quét QR Dịch Trực Tiếp Đa Ngôn Ngữ Như Bảng Đen
+- **Tự phát hiện ngôn ngữ nói ngay ở chế độ Cloud API:**
+  - **Soniox Real-Time Pro (60 ngôn ngữ):** Khi chọn `Tự nhận diện`, tự động gửi danh sách gợi ý đa ngữ hội nghị (`Việt / Anh / Hàn / Nhật / Trung / Thái / Pháp / Đức`) không khóa cứng để nhận chuẩn ngay từ câu đầu tiên.
+  - **Google Cloud Speech-to-Text (4 ngôn ngữ đồng thời):** Tùy chọn trực tiếp bộ 4 ngôn ngữ ưu tiên (mặc định **Việt / Anh / Hàn / Nhật**) kèm nút `Đổi 4 NN` ngay trên màn hình chính và kiểm chứng hệ chữ chống nhầm nhãn câu ngắn; bỏ hoàn toàn cảnh báo đòi tải Whisper-Turbo 540 MB khi đang dùng Cloud.
+- **Khán giả quét QR chọn ngôn ngữ độc lập & xem dịch trực tiếp chạy từng nhịp y như bảng đen:**
+  - Khi màn hình chính đang dịch **Việt → Anh**, khán giả quét mã QR trên điện thoại vẫn tự do chọn **한국어 (Hàn), 日本語 (Nhật), 中文 (Trung), Français, Deutsch... (32 ngôn ngữ)** với thanh chip chọn nhanh 1 chạm và lưu lựa chọn tự động.
+  - Hỗ trợ luồng **dịch trực tiếp từng nhịp (`partial_mt` + `.card.live`) song song câu chốt (`final`)**, gộp **1 lần gọi dịch cho mỗi ngôn ngữ** (100 khách cùng xem tiếng Hàn chỉ tốn đúng 1 lệnh dịch), tận dụng Cloud API Key đã lưu hoặc fallback mượt mà không tốn CPU.
+  - Đổi ngôn ngữ tức thì không rớt WebSocket (`set_lang`) trên cả mạng LAN lẫn Public Tunnel 4G/5G kèm tải lại 8 câu gần nhất (cache single-flight 1.200 mục), hiển thị số thiết bị theo từng ngôn ngữ trong Modal QR và đồng bộ luôn tính năng `Dịch thử` ra QR.
+
+### 🛠️ Sửa Lỗi Quan Trọng & Hoàn Thiện Trải Nghiệm (Pre-Production QA)
+- **Khắc phục lỗi treo `Thư viện` biên bản trên macOS iCloud Drive (`SF_DATALESS`):** Bỏ qua việc mở trực tiếp file biên bản chưa tải về máy từ iCloud khi quét danh sách, rút ngắn thời gian mở Thư viện từ >20 giây xuống dưới 2 giây.
+- **Tối ưu bảo vệ từ điển đa hệ chữ (`glossary.py`):** Tách địa danh Việt Nam (`Đà Nẵng`, `Hà Nội`...) khỏi tên thương hiệu (`FPT`, `Vingroup`, `VinFast`...) giúp bản dịch sang tiếng Hàn/Nhật/Trung hiển thị địa danh tự nhiên (`다낭`, `ダナン`) trong khi vẫn giữ nguyên chuẩn xác tên thương hiệu.
+- **Hoàn thiện giao diện:** Hiển thị Release Notes trong Modal Cập nhật sạch đẹp (không còn ký tự Markdown thô `###` / `**`), đồng bộ SPA hash `#overlay` ↔ `#overlay?bar=1` không cần tải lại trang, căn chỉnh gọn gàng placeholder Modal Từ điển và ghi chú chân Modal Cloud.
+
+---
+
+## [1.3.0] — 2026-11-28
 
 ### 🎬 Thanh Phụ Đề Kính Mờ Trong Suốt 1 Chạm — Dưới Slide (Màn 2) & Nổi Trên Video
 - **1 chạm ghim Dưới Slide / Video ngay thanh công cụ chính:** Tự động phát hiện màn hình thứ 2 (máy chiếu / màn hình trình chiếu PowerPoint, Keynote, Google Slides) để ghim dải phụ đề kính mờ gọn đẹp ở mép dưới **Màn 2** và **tự bật Xuyên chuột** giúp diễn giả bấm chuyển slide mượt mà không bị vướng; khi dùng 1 màn hình sẽ mở dải phụ đề nổi tự do để kéo thả lên **YouTube, Zoom, hoặc video MP4**.

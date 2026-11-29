@@ -357,7 +357,9 @@ def build_isolated_public_app(
             await runtime.register_audience_ws(ws, lang=lang)
             while True:
                 msg = await ws.receive_text()
-                if msg == "ping":
+                if hasattr(runtime, "handle_audience_ws_message"):
+                    await runtime.handle_audience_ws_message(ws, msg)
+                elif msg == "ping":
                     await ws.send_json({"type": "pong"})
         except (WebSocketDisconnect, Exception):
             pass

@@ -75,6 +75,22 @@ def _mask_key(key: str) -> str:
     return f"{k[:4]}••••{k[-4:]}"
 
 
+DEFAULT_GOOGLE_AUTO_LANGS: list[str] = ["vie_Latn", "eng_Latn", "kor_Hang", "jpn_Jpan"]
+
+
+def _sanitize_google_auto_langs(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return list(DEFAULT_GOOGLE_AUTO_LANGS)
+    cleaned: list[str] = []
+    for item in raw:
+        code = str(item or "").strip()
+        if code and code != "auto" and code not in cleaned:
+            cleaned.append(code)
+            if len(cleaned) >= 4:
+                break
+    return cleaned if cleaned else list(DEFAULT_GOOGLE_AUTO_LANGS)
+
+
 class CloudQuotaManager:
     def __init__(
         self,
@@ -95,6 +111,8 @@ class CloudQuotaManager:
             "hard_cap_enabled": False,
             "draft_offline": False,
             "google_cloud_stt": True,
+            "google_auto_langs": list(DEFAULT_GOOGLE_AUTO_LANGS),
+            "audience_use_cloud": True,
             "providers": {
                 k: dict(v) for k, v in PROVIDER_DEFAULTS.items()
             },
@@ -114,6 +132,10 @@ class CloudQuotaManager:
                         base["draft_offline"] = raw["draft_offline"]
                     if isinstance(raw.get("google_cloud_stt"), bool):
                         base["google_cloud_stt"] = raw["google_cloud_stt"]
+                    if isinstance(raw.get("google_auto_langs"), list):
+                        base["google_auto_langs"] = _sanitize_google_auto_langs(raw["google_auto_langs"])
+                    if isinstance(raw.get("audience_use_cloud"), bool):
+                        base["audience_use_cloud"] = raw["audience_use_cloud"]
                     raw_provs = raw.get("providers") or {}
                     for pid in PROVIDER_DEFAULTS:
                         if isinstance(raw_provs.get(pid), dict):
@@ -221,6 +243,8 @@ class CloudQuotaManager:
                 "hard_cap_enabled": bool(self._config["hard_cap_enabled"]),
                 "draft_offline": bool(self._config["draft_offline"]),
                 "google_cloud_stt": bool(self._config.get("google_cloud_stt", True)),
+                "google_auto_langs": list(self._config.get("google_auto_langs") or DEFAULT_GOOGLE_AUTO_LANGS),
+                "audience_use_cloud": bool(self._config.get("audience_use_cloud", True)),
                 "active_ready": bool(provs_out[active_pid]["has_key"]),
                 "active_cap_reached": bool(provs_out[active_pid]["cap_reached"]),
                 "providers": provs_out,
@@ -238,6 +262,8 @@ class CloudQuotaManager:
             pcfg["hard_cap_enabled"] = bool(self._config["hard_cap_enabled"])
             pcfg["draft_offline"] = bool(self._config["draft_offline"])
             pcfg["google_cloud_stt"] = bool(self._config.get("google_cloud_stt", True))
+            pcfg["google_auto_langs"] = list(self._config.get("google_auto_langs") or DEFAULT_GOOGLE_AUTO_LANGS)
+            pcfg["audience_use_cloud"] = bool(self._config.get("audience_use_cloud", True))
             return pcfg
 
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -251,6 +277,10 @@ class CloudQuotaManager:
                 self._config["draft_offline"] = patch["draft_offline"]
             if isinstance(patch.get("google_cloud_stt"), bool):
                 self._config["google_cloud_stt"] = patch["google_cloud_stt"]
+            if isinstance(patch.get("google_auto_langs"), list):
+                self._config["google_auto_langs"] = _sanitize_google_auto_langs(patch["google_auto_langs"])
+            if isinstance(patch.get("audience_use_cloud"), bool):
+                self._config["audience_use_cloud"] = patch["audience_use_cloud"]
 
             # Allow updating a specific provider's settings cleanly
             target_pid = patch.get("target_provider") or self._config["provider"]

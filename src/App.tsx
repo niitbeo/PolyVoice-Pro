@@ -218,6 +218,21 @@ const PINNED_CODES = [
   "rus_Cyrl",
 ];
 
+const GOOGLE_AUTO_CANDIDATES = [
+  { code: "vie_Latn", label: "Việt" },
+  { code: "eng_Latn", label: "Anh" },
+  { code: "kor_Hang", label: "Hàn" },
+  { code: "jpn_Jpan", label: "Nhật" },
+  { code: "zho_Hans", label: "Trung" },
+  { code: "tha_Thai", label: "Thái" },
+  { code: "fra_Latn", label: "Pháp" },
+  { code: "deu_Latn", label: "Đức" },
+  { code: "rus_Cyrl", label: "Nga" },
+  { code: "spa_Latn", label: "TBN" },
+  { code: "lao_Laoo", label: "Lào" },
+  { code: "khm_Khmr", label: "Khmer" },
+] as const;
+
 export default function App() {
   const [connected, setConnected] = useState(false);
   const [status, setStatus] = useState<EngineStatus | null>(null);
@@ -345,6 +360,13 @@ export default function App() {
   const [cloudHardCap, setCloudHardCap] = useState(false);
   const [cloudDraftOffline, setCloudDraftOffline] = useState(false);
   const [cloudGoogleStt, setCloudGoogleStt] = useState(true);
+  const [cloudGoogleAutoLangs, setCloudGoogleAutoLangs] = useState<string[]>([
+    "vie_Latn",
+    "eng_Latn",
+    "kor_Hang",
+    "jpn_Jpan",
+  ]);
+  const [cloudAudienceUseCloud, setCloudAudienceUseCloud] = useState(true);
   const [cloudSaving, setCloudSaving] = useState(false);
   const [cloudTestBusy, setCloudTestBusy] = useState(false);
   const [cloudTestResult, setCloudTestResult] = useState<{
@@ -647,6 +669,7 @@ export default function App() {
                     ...prev,
                     connected_count: cnt,
                     active_languages: msg.data?.active_languages || [],
+                    language_counts: msg.data?.language_counts || prev.language_counts,
                   }
                 : prev
             );
@@ -2084,6 +2107,10 @@ export default function App() {
     setCloudHardCap(Boolean(data.hard_cap_enabled));
     setCloudDraftOffline(Boolean(data.draft_offline));
     setCloudGoogleStt(data.google_cloud_stt !== false);
+    if (Array.isArray(data.google_auto_langs) && data.google_auto_langs.length > 0) {
+      setCloudGoogleAutoLangs(data.google_auto_langs.slice(0, 4));
+    }
+    setCloudAudienceUseCloud(data.audience_use_cloud !== false);
     setCloudTestResult(null);
   };
 
@@ -2137,6 +2164,8 @@ export default function App() {
         hard_cap_enabled: cloudHardCap,
         draft_offline: cloudDraftOffline,
         google_cloud_stt: cloudGoogleStt,
+        google_auto_langs: cloudGoogleAutoLangs,
+        audience_use_cloud: cloudAudienceUseCloud,
       };
       if (cloudKeyInput.trim()) {
         body.api_key = cloudKeyInput.trim();
@@ -2687,14 +2716,15 @@ export default function App() {
           beam_size: beamSize,
           llm_url: llmUrl,
           llm_model: llmModel,
+          publish_to_room: true,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.detail || "Không thể dịch văn bản");
       } else {
-        const entry: TranscriptEntry = {
-          id: `txt-${Date.now()}`,
+        const entry: TranscriptEntry = data.entry || {
+          id: data.id || `txt-${Date.now()}`,
           source_text: data.source_text,
           translated_text: data.translated_text,
           source_lang: data.source_lang,
@@ -2704,7 +2734,7 @@ export default function App() {
           mt_engine: data.engine,
           timestamp: new Date().toLocaleTimeString("vi-VN", { hour12: false }),
         };
-        setHistory((prev) => [entry, ...prev]);
+        setHistory((prev) => (prev.some((x) => x.id === entry.id) ? prev : [entry, ...prev]));
         setQuickText("");
         if (ttsEnabled && entry.translated_text) {
           speakOfflineTTS(entry.translated_text, entry.target_lang);
@@ -3077,10 +3107,16 @@ export default function App() {
       status?.cloud_api?.active_ready &&
       !["lao_Laoo", "khm_Khmr", "mya_Mymr"].includes(sourceLang)
     ) {
-      return "Soniox Cloud";
+      return sourceLang === "auto" ? "Soniox 60 NN" : "Soniox Cloud";
     }
-    if (status?.google_stt_active) {
-      return "Google Cloud STT";
+    if (
+      status?.google_stt_active ||
+      (mtMode === "cloud-api" &&
+        status?.cloud_api?.provider === "google" &&
+        status?.cloud_api?.active_ready &&
+        status?.cloud_api?.google_cloud_stt !== false)
+    ) {
+      return sourceLang === "auto" ? "Google Cloud (4 NN)" : "Google Cloud STT";
     }
     if (sourceLang === "vie_Latn") return status?.zipformer_ready ? "Zipformer-30M" : "VietASR";
     if (sourceLang === "eng_Latn") return status?.moonshine_en_ready ? "Hybrid-EN" : "Whisper-Turbo";
@@ -3108,13 +3144,48 @@ export default function App() {
     icon: <MonitorSpeaker size={13} />,
   }));
 
-  const sourceLangOptions: StudioSelectOption[] = sourceLanguages.map((sl) => ({
-    value: sl.code,
-    label: sl.name_vi,
-    description: sl.native && sl.native !== sl.name_vi ? sl.native : sl.name_en,
-    badge: sl.asr_tier === "experimental" ? "Thử nghiệm" : sl.asr_tier === "universal" ? "99 NN" : undefined,
-    icon: <Languages size={13} />,
-  }));
+  const isSonioxCloudActive =
+    mtMode === "cloud-api" &&
+    status?.cloud_api?.provider === "soniox" &&
+    Boolean(status?.cloud_api?.active_ready);
+  const isGoogleCloudSttActive =
+    mtMode === "cloud-api" &&
+    status?.cloud_api?.provider === "google" &&
+    Boolean(status?.cloud_api?.active_ready) &&
+    status?.cloud_api?.google_cloud_stt !== false;
+
+  const sourceLangOptions: StudioSelectOption[] = sourceLanguages.map((sl) => {
+    if (sl.code === "auto") {
+      if (isSonioxCloudActive) {
+        return {
+          value: sl.code,
+          label: "Tự nhận diện (Cloud)",
+          description: "Soniox tự phát hiện 60 ngôn ngữ nói • ~0% CPU",
+          badge: "60 NN Cloud",
+          icon: <Cloud size={13} />,
+        };
+      }
+      if (isGoogleCloudSttActive) {
+        const gList = (status?.cloud_api?.google_auto_langs || ["vie_Latn", "eng_Latn", "kor_Hang", "jpn_Jpan"])
+          .map((c) => shortLangName(c))
+          .join(", ");
+        return {
+          value: sl.code,
+          label: "Tự nhận diện (Cloud)",
+          description: `Google Cloud STT tự phát hiện 4 NN (${gList})`,
+          badge: "4 NN Cloud",
+          icon: <Cloud size={13} />,
+        };
+      }
+    }
+    return {
+      value: sl.code,
+      label: sl.name_vi,
+      description: sl.native && sl.native !== sl.name_vi ? sl.native : sl.name_en,
+      badge: sl.asr_tier === "experimental" ? "Thử nghiệm" : sl.asr_tier === "universal" ? "99 NN" : undefined,
+      icon: <Languages size={13} />,
+    };
+  });
 
   const mtOfflineOptions: StudioSelectOption[] = [
     {
@@ -4077,9 +4148,47 @@ export default function App() {
                           {sourceLang === "auto"
                             ? detectedSourceLabel
                               ? `Soniox Cloud (${sModel}) — vừa nghe: ${detectedSourceLabel} (~0% CPU)`
-                              : `Sẵn sàng Cloud — Soniox ${sModel} (Nghe + Dịch trực tiếp 60 NN • ~0% CPU)`
+                              : `Sẵn sàng Cloud — Soniox ${sModel} (Tự nhận diện 60 NN • ~0% CPU)`
                             : `Sẵn sàng Cloud — Soniox ${sModel} (Nghe + Dịch ${srcName} • ~0% CPU)`}
                         </span>
+                      </div>
+                    </div>
+                  );
+                }
+
+                // 0b) Google Cloud STT + Translation active -> 100% Cloud (up to 4 simultaneous auto-detect languages)
+                const googleSttReady =
+                  mtMode === "cloud-api" &&
+                  status?.cloud_api?.provider === "google" &&
+                  status?.cloud_api?.active_ready &&
+                  !status?.cloud_api?.active_cap_reached &&
+                  status?.cloud_api?.google_cloud_stt !== false;
+                if (googleSttReady) {
+                  const gAuto =
+                    status?.cloud_api?.google_auto_langs || ["vie_Latn", "eng_Latn", "kor_Hang", "jpn_Jpan"];
+                  const gAutoNames = gAuto.map((c) => shortLangName(c)).join(", ");
+                  return (
+                    <div className="lang-readiness-banner ready">
+                      <div className="lang-readiness-row">
+                        <Cloud size={12} style={{ flexShrink: 0 }} />
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          {sourceLang === "auto"
+                            ? detectedSourceLabel
+                              ? `Google Cloud STT — vừa nghe: ${detectedSourceLabel} (4 NN: ${gAutoNames})`
+                              : `Sẵn sàng Cloud — Google STT Tự nhận diện 4 NN (${gAutoNames})`
+                            : `Sẵn sàng Cloud — Google STT + Dịch 100% Cloud (${srcName})`}
+                        </span>
+                        {sourceLang === "auto" && (
+                          <button
+                            type="button"
+                            className="btn sm"
+                            style={{ padding: "2px 7px", fontSize: 10.5, flexShrink: 0 }}
+                            onClick={() => handleOpenCloudModal("google")}
+                            title="Chọn 4 ngôn ngữ ưu tiên cho Google Cloud STT Tự nhận diện"
+                          >
+                            Đổi 4 NN
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -5689,7 +5798,8 @@ export default function App() {
                       <span className="rule-arrow">→</span>
                       <input
                         className="input"
-                        placeholder="Bản dịch khóa (để trống = giữ nguyên)"
+                        placeholder="Bản dịch (tùy chọn)"
+                        title="Để trống nếu muốn giữ nguyên từ gốc"
                         value={newLockTarget}
                         onChange={(e) => setNewLockTarget(e.target.value)}
                       />
@@ -5898,21 +6008,41 @@ export default function App() {
                     )}
 
                     <div className="qr-lang-strip">
-                      {["Anh", "Thái", "Lào", "Trung", "+200"].map((lbl) => (
+                      {["Anh", "Hàn", "Nhật", "Trung", "Thái", "Pháp", "+30"].map((lbl) => (
                         <span className="qr-lang-chip" key={lbl}>
                           {lbl}
                         </span>
                       ))}
                     </div>
-                    {audienceInfo.active_languages.length > 0 && (
-                      <div className="qr-active-langs">
-                        Đang xem:{" "}
-                        {audienceInfo.active_languages
-                          .map((code) => {
-                            const found = languages.find((l) => l.code === code);
-                            return found ? found.name_vi : shortLangName(code);
+                    {audienceInfo.connected_count > 0 ? (
+                      <div className="qr-lang-stats">
+                        {Object.entries(audienceInfo.language_counts || {}).length > 0 ? (
+                          Object.entries(audienceInfo.language_counts || {}).map(([code, cnt]) => {
+                            const lbl =
+                              code === "follow"
+                                ? `Màn chính (${shortLangName(targetLang, currentTgtObj?.name_vi)})`
+                                : shortLangName(
+                                    code,
+                                    languages.find((l) => l.code === code)?.name_vi
+                                  );
+                            return (
+                              <span
+                                className={`qr-stat-pill ${code === "follow" ? "" : "custom"}`}
+                                key={code}
+                              >
+                                {lbl}: <strong>{cnt}</strong>
+                              </span>
+                            );
                           })
-                          .join(", ")}
+                        ) : (
+                          <span className="qr-stat-pill">
+                            Đang kết nối: <strong>{audienceInfo.connected_count}</strong>
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="qr-active-langs">
+                        Khách quét QR tự chọn ngôn ngữ riêng (Hàn, Nhật, Trung…) &amp; xem dịch trực tiếp độc lập với màn chính
                       </div>
                     )}
                   </div>
@@ -7165,6 +7295,43 @@ export default function App() {
                               <span className="switch-track" />
                             </span>
                           </label>
+                          {cloudGoogleStt && (
+                            <div className="cloud-auto-lang-box">
+                              <div className="cloud-auto-lang-head">
+                                <span>
+                                  Tự nhận diện giọng nói (Google STT — chọn tối đa 4 ngôn ngữ ưu tiên)
+                                </span>
+                                <span className="cloud-auto-count">{cloudGoogleAutoLangs.length}/4</span>
+                              </div>
+                              <div className="cloud-auto-lang-chips">
+                                {GOOGLE_AUTO_CANDIDATES.map((cand) => {
+                                  const selected = cloudGoogleAutoLangs.includes(cand.code);
+                                  const atMax = !selected && cloudGoogleAutoLangs.length >= 4;
+                                  return (
+                                    <button
+                                      key={cand.code}
+                                      type="button"
+                                      className={`cloud-lang-chip ${selected ? "active" : ""}`}
+                                      disabled={atMax}
+                                      onClick={() => {
+                                        setCloudGoogleAutoLangs((prev) => {
+                                          if (prev.includes(cand.code)) {
+                                            return prev.length > 1
+                                              ? prev.filter((c) => c !== cand.code)
+                                              : prev;
+                                          }
+                                          if (prev.length >= 4) return prev;
+                                          return [...prev, cand.code];
+                                        });
+                                      }}
+                                    >
+                                      {cand.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                           <label className="toggle-row">
                             <span>Dịch nháp khi đang nói chạy Offline (Tắt = 100% Google Cloud, không giật chữ)</span>
                             <span className="switch">
@@ -7178,6 +7345,20 @@ export default function App() {
                           </label>
                         </>
                       )}
+
+                      <label className="toggle-row">
+                        <span>
+                          Dịch trực tiếp đa ngôn ngữ cho khách quét QR bằng Cloud API (100 khách cùng 1 NN chỉ tính 1 lần)
+                        </span>
+                        <span className="switch">
+                          <input
+                            type="checkbox"
+                            checked={cloudAudienceUseCloud}
+                            onChange={(e) => setCloudAudienceUseCloud(e.target.checked)}
+                          />
+                          <span className="switch-track" />
+                        </span>
+                      </label>
 
                       <label className="toggle-row">
                         <span>Tự khóa ở hạn mức (Tắt để chạy không giới hạn bằng số dư tài khoản)</span>
@@ -7208,7 +7389,7 @@ export default function App() {
 
             <div className="modal-foot">
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                Key chỉ lưu cục bộ trên máy bạn (<code>cloud_config.json</code>), tự động rơi về Offline khi mất mạng.
+                Key lưu cục bộ (<code>cloud_config.json</code>) • Tự về Offline khi mất mạng
               </span>
               <div className="row">
                 <button
@@ -7269,8 +7450,46 @@ export default function App() {
                 <div style={{ fontSize: 12, fontWeight: 700, color: "var(--accent-text)", marginBottom: 6 }}>
                   Nội dung cập nhật (v{updateInfo.version})
                 </div>
-                <div style={{ fontSize: 12.5, color: "var(--text-1)", whiteSpace: "pre-wrap", lineHeight: 1.5 }}>
-                  {updateInfo.body || "Cải thiện độ chính xác nhận dạng giọng nói, tốc độ dịch thuật và độ ổn định hệ thống."}
+                <div style={{ fontSize: 12.5, color: "var(--text-1)", lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 5 }}>
+                  {(
+                    updateInfo.body ||
+                    "Cải thiện độ chính xác nhận dạng giọng nói, tốc độ dịch thuật và độ ổn định hệ thống."
+                  )
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter((line) => line && !/^-{3,}$/.test(line))
+                    .map((line, i) => {
+                      const cleanInline = (s: string) =>
+                        s
+                          .replace(/\*\*(.+?)\*\*/g, "$1")
+                          .replace(/`([^`]+)`/g, "$1")
+                          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+                      if (/^#{1,4}\s+/.test(line)) {
+                        return (
+                          <div key={i} style={{ fontWeight: 700, color: "var(--text-0)", marginTop: i > 0 ? 4 : 0 }}>
+                            {cleanInline(line.replace(/^#{1,4}\s+/, ""))}
+                          </div>
+                        );
+                      }
+                      if (/^[-*•]\s+/.test(line)) {
+                        const rawItem = line.replace(/^[-*•]\s+/, "");
+                        const boldLead = rawItem.match(/^\*\*(.+?)\*\*\s*(.*)$/);
+                        return (
+                          <div key={i} style={{ paddingLeft: 10 }}>
+                            •{" "}
+                            {boldLead ? (
+                              <>
+                                <strong style={{ color: "var(--text-0)" }}>{cleanInline(boldLead[1])}</strong>{" "}
+                                {cleanInline(boldLead[2])}
+                              </>
+                            ) : (
+                              cleanInline(rawItem)
+                            )}
+                          </div>
+                        );
+                      }
+                      return <div key={i}>{cleanInline(line)}</div>;
+                    })}
                 </div>
               </div>
 

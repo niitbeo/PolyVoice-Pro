@@ -171,15 +171,21 @@ _VI_2WORD_NON_PERSON_PHRASES = frozenset({
     "vi mô", "vi sinh", "vi phạm", "triệu chứng", "triệu tập", "lục địa",
 })
 
-# Vietnamese places, landmarks & brands prone to literal/Pinyin MT errors
-# (Leaves Hà Nội -> Hanoi, Việt Nam -> Vietnam untouched so English stays natural)
-_VI_PROTECTED_PLACES_AND_BRANDS: tuple[str, ...] = (
+# Vietnamese places & landmarks prone to literal/Pinyin MT errors in Latin-script output
+# (Leaves Hà Nội -> Hanoi, Việt Nam -> Vietnam untouched so English stays natural;
+#  for non-Latin targets like KO/JA/ZH/TH, cities translate naturally to 다낭 / ダナン / 岘港 / ดานัง)
+_VI_PROTECTED_PLACES: tuple[str, ...] = (
     "Hải Phòng", "Đà Nẵng", "Nha Trang", "Đà Lạt", "Vũng Tàu", "Cần Thơ",
     "Hạ Long", "Phú Quốc", "Bắc Ninh", "Bình Dương", "Đồng Nai", "Quảng Ninh",
     "Hải Dương", "Nghệ An", "Thanh Hóa", "Thái Nguyên", "Lào Cai", "Lạng Sơn",
     "Móng Cái", "Hàng Gai", "Kim Mã", "Tân Mỹ",
+)
+# Enterprise brands kept verbatim across ALL target languages (Latin & non-Latin alike)
+_VI_PROTECTED_BRANDS: tuple[str, ...] = (
     "FPT", "VNPT", "Viettel", "Vingroup", "VinFast", "Metropole",
 )
+_VI_PROTECTED_PLACES_AND_BRANDS: tuple[str, ...] = _VI_PROTECTED_PLACES + _VI_PROTECTED_BRANDS
+_VI_PROTECTED_BRAND_LOWERS: frozenset[str] = frozenset(b.lower() for b in _VI_PROTECTED_BRANDS)
 
 # Distinct non-Chinese human-name sentinels so Latin-script MT preserves "Chairman <Name>" / "Mr. <Name>" grammar!
 _HUMAN_NAME_SENTINELS: tuple[str, ...] = (
@@ -654,6 +660,11 @@ class GlossaryManager:
                 restore_pairs.append((token, canonical))
 
             for src_span, canonical in places:
+                # Only lock Vietnamese city/place names as Latin Vietnamese for Latin target scripts;
+                # non-Latin scripts (KO/JA/ZH/TH/RU/AR) should render cities natively (다낭, ダナン, 岘港),
+                # while enterprise brands (FPT, Vingroup, VinFast...) stay protected everywhere.
+                if (not is_latin_target) and (canonical.lower() not in _VI_PROTECTED_BRAND_LOWERS):
+                    continue
                 pat = _word_boundary_pattern(src_span)
                 if pat.search(masked):
                     token = f"XTerm{chr(65 + (idx % 26))}{idx}X"

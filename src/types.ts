@@ -121,6 +121,8 @@ export interface CloudApiStatus {
   hard_cap_enabled: boolean;
   draft_offline: boolean;
   google_cloud_stt?: boolean;
+  google_auto_langs?: string[];
+  audience_use_cloud?: boolean;
   active_ready: boolean;
   active_cap_reached: boolean;
   providers: Record<CloudProviderId, CloudProviderState>;
@@ -229,6 +231,7 @@ export interface AudienceInfo {
   named_token_masked?: string;
   connected_count: number;
   active_languages: string[];
+  language_counts?: Record<string, number>;
 }
 
 export interface MeetingSummary {
@@ -357,7 +360,11 @@ export interface EngineStatus {
   active_source_readiness?: SourceReadiness;
   target_lang_meta: LanguageEntry | null;
   logs?: LogsStatus;
-  audience?: { connected_count: number; active_languages: string[] };
+  audience?: {
+    connected_count: number;
+    active_languages: string[];
+    language_counts?: Record<string, number>;
+  };
   glossary_enabled?: boolean;
   glossary_count?: number;
   slide_context?: SlideContextSummary;

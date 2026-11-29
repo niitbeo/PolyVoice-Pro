@@ -506,10 +506,15 @@ export default function OverlayWindow() {
         if (fs) setStageMode(true);
       }
     };
+    const onHashChange = () => {
+      setFloatingBarMode(isInitialFloatingBarUrl());
+    };
     window.addEventListener("storage", onStorage);
+    window.addEventListener("hashchange", onHashChange);
     document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => {
       window.removeEventListener("storage", onStorage);
+      window.removeEventListener("hashchange", onHashChange);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
     };
   }, []);
@@ -889,6 +894,11 @@ export default function OverlayWindow() {
     } else {
       setFloatingBarMode(true);
       setBarAnchor(targetAnchor);
+      try {
+        window.history.replaceState(null, "", "#overlay?bar=1");
+      } catch {
+        // ignore
+      }
     }
   };
 
@@ -897,6 +907,12 @@ export default function OverlayWindow() {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("undock_overlay_subtitle_bar");
+      } catch {
+        // ignore
+      }
+    } else {
+      try {
+        window.history.replaceState(null, "", "#overlay");
       } catch {
         // ignore
       }

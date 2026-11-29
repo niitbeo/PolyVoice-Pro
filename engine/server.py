@@ -32,6 +32,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -111,7 +112,7 @@ from audio_capture import (
 )
 from file_translator import FileTranslateCancelled, translate_media_file
 from glossary import GlossaryManager
-from google_stt import GoogleCloudStreamingASR, probe_google_stt_api
+from google_stt import GoogleCloudStreamingASR, NLLB_TO_GOOGLE_STT_LOCALE, probe_google_stt_api
 from languages import (
     PARAKEET_EU_LANGS,
     get_hymt2_lang_name,
@@ -262,6 +263,7 @@ class TranslateTextRequest(BaseModel):
     llm_url: str = "http://127.0.0.1:11434/v1"
     llm_model: str = "translategemma:4b"
     llm_api_key: str = "local"
+    publish_to_room: bool = False
 
 
 class DemoRequest(BaseModel):
@@ -271,7 +273,7 @@ class DemoRequest(BaseModel):
 
 
 class CloudConfigUpdateRequest(BaseModel):
-    provider: Optional[str] = None           # "google" | "azure" | "gemini"
+    provider: Optional[str] = None           # "soniox" | "google" | "azure" | "gemini"
     target_provider: Optional[str] = None
     api_key: Optional[str] = None
     region: Optional[str] = None
@@ -281,6 +283,8 @@ class CloudConfigUpdateRequest(BaseModel):
     hard_cap_enabled: Optional[bool] = None
     draft_offline: Optional[bool] = None
     google_cloud_stt: Optional[bool] = None
+    google_auto_langs: Optional[list[str]] = None
+    audience_use_cloud: Optional[bool] = None
 
 
 class CloudTestRequest(BaseModel):
@@ -645,6 +649,13 @@ class EngineRuntime:
         self._fanout_lock = threading.Lock()
         self._fanout_thread: Optional[threading.Thread] = None
         self._fanout_stop = threading.Event()
+        self._aud_draft_lock = threading.Lock()
+        self._pending_aud_partial: Optional[dict[str, Any]] = None
+        self._aud_draft_wakeup = threading.Event()
+        self._aud_draft_thread: Optional[threading.Thread] = None
+        self._aud_stable_lock = threading.Lock()
+        self._aud_stable_prefixes: dict[str, StablePrefixTracker] = {}
+        self._aud_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="aud-fanout")
         self._uvicorn_server: Optional[uvicorn.Server] = None
         self._cloud_cooldown_until: float = 0.0
         self._cloud_fallback_reason: str = ""
@@ -669,7 +680,7 @@ class EngineRuntime:
     def _get_backfill_semaphore(self) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
         if self._aud_backfill_sem is None or self._aud_backfill_sem_loop is not loop:
-            self._aud_backfill_sem = asyncio.Semaphore(2)
+            self._aud_backfill_sem = asyncio.Semaphore(6)
             self._aud_backfill_sem_loop = loop
         return self._aud_backfill_sem
 
@@ -686,7 +697,7 @@ class EngineRuntime:
         with self._aud_backfill_lock:
             self._aud_backfill_cache[key] = (source_text, translated_text)
             self._aud_backfill_cache.move_to_end(key)
-            while len(self._aud_backfill_cache) > 512:
+            while len(self._aud_backfill_cache) > 1200:
                 self._aud_backfill_cache.popitem(last=False)
 
     def _invalidate_audience_cache(self, entry_ids: Optional[set[str]] = None) -> None:
@@ -706,6 +717,8 @@ class EngineRuntime:
     ) -> str:
         """Single-flight + LRU-cached + concurrency-capped backfill translation so 20+ simultaneous
         QR joins never queue 160 redundant MT calls or starve live LED translation."""
+        if source_lang == req_lang:
+            return source_text
         cache_key = (str(entry_id), str(req_lang))
         with self._aud_backfill_lock:
             cached = self._aud_backfill_cache.get(cache_key)
@@ -728,7 +741,13 @@ class EngineRuntime:
                             req_lang,
                             self.config.mt_mode,
                             1,
-                            update_slide_state=False,
+                            self.config.llm_url,
+                            self.config.llm_model,
+                            self.config.llm_api_key,
+                            None,
+                            False,
+                            False,
+                            True,
                         )
                     self._cache_audience_translation(entry_id, req_lang, source_text, tr.translated_text)
                     return tr.translated_text
@@ -741,6 +760,33 @@ class EngineRuntime:
             task = task_ref
 
         return await asyncio.shield(task)
+
+    async def _build_audience_history(self, req_lang: str, limit: int = 8) -> list[dict[str, Any]]:
+        with self._history_lock:
+            recent = list(self._history[-limit:])
+        if not recent or req_lang == "follow":
+            return recent
+
+        async def _translate_one(e: dict[str, Any]) -> dict[str, Any]:
+            if e.get("target_lang") == req_lang:
+                return e
+            src_txt = str(e.get("source_text", ""))
+            src_l = str(e.get("source_lang", self.config.source_lang))
+            if src_l == req_lang:
+                return {**e, "target_lang": req_lang, "translated_text": src_txt}
+            try:
+                tr_txt = await self._translate_audience_backfill(
+                    str(e.get("id", "")),
+                    src_txt,
+                    src_l,
+                    req_lang,
+                )
+                return {**e, "target_lang": req_lang, "translated_text": tr_txt}
+            except Exception as exc:
+                logger.warning("Audience history backfill failed for %s: %s", req_lang, exc)
+                return e
+
+        return list(await asyncio.gather(*(_translate_one(e) for e in recent)))
 
     async def register_ws(self, ws: WebSocket) -> None:
         async with self._ws_lock:
@@ -761,50 +807,76 @@ class EngineRuntime:
         """Minimal, sanitized status for untrusted LAN `/ws/audience` clients (no API config or host paths)."""
         src = get_source_language(self.config.source_lang)
         tgt = get_language(self.config.target_lang)
+        det_code = self._detected_source_lang
+        det_meta = (get_source_language(det_code) or get_language(det_code)) if det_code else None
         return {
             "listening": self._listening,
             "source_lang": self.config.source_lang,
             "target_lang": self.config.target_lang,
+            "detected_source_lang": det_code,
+            "detected_source_name_vi": det_meta.name_vi if det_meta else "",
+            "translate_partials": bool(self.config.translate_partials),
             "source_lang_meta": asdict(src) if src else None,
             "target_lang_meta": asdict(tgt) if tgt else None,
             "display_frozen": self._display_frozen,
             "display_freeze_message": self._display_freeze_message,
         }
 
+    @staticmethod
+    def _sanitize_audience_lang(raw: str) -> str:
+        clean = (raw or "").strip()
+        if not clean or clean == "follow" or len(clean) > 16:
+            return "follow"
+        if not re.fullmatch(r"[A-Za-z0-9_-]{2,16}", clean):
+            return "follow"
+        return clean
+
     async def register_audience_ws(self, ws: WebSocket, lang: str = "follow") -> None:
-        req_lang = lang.strip() if lang and lang.strip() else "follow"
+        req_lang = self._sanitize_audience_lang(lang)
         async with self._ws_lock:
             with self._audience_snap_lock:
                 self._audience_ws[ws] = req_lang
         if not await self._send_json_safe(ws, {"type": "status", "data": self.get_audience_status_payload()}):
             return  # Client disconnected immediately — unregister handled by ws_audience_endpoint finally
-        # Send recent history (capped at last 8 entries + single-flight cached to avoid MT lock starvation)
-        with self._history_lock:
-            recent = list(self._history[-8:])
-        if recent:
-            if req_lang == "follow":
-                if not await self._send_json_safe(ws, {"type": "history", "data": recent}):
-                    return
-            else:
-                customized = []
-                for e in recent:
-                    if e.get("target_lang") == req_lang:
-                        customized.append(e)
-                    else:
-                        try:
-                            tr_txt = await self._translate_audience_backfill(
-                                str(e.get("id", "")),
-                                str(e.get("source_text", "")),
-                                str(e.get("source_lang", self.config.source_lang)),
-                                req_lang,
-                            )
-                            customized.append({**e, "target_lang": req_lang, "translated_text": tr_txt})
-                        except Exception as exc:
-                            logger.warning("Audience history backfill failed for %s: %s", req_lang, exc)
-                            customized.append(e)
-                if not await self._send_json_safe(ws, {"type": "history", "data": customized}):
-                    return
+        history_items = await self._build_audience_history(req_lang, limit=8)
+        if history_items:
+            if not await self._send_json_safe(ws, {"type": "history", "data": history_items}):
+                return
         await self.broadcast({"type": "audience_count", "data": self.get_audience_summary()})
+
+    async def switch_audience_lang(self, ws: WebSocket, lang: str) -> None:
+        """Hot-switch an audience phone's subtitle language over the existing WebSocket (0ms reconnect!)."""
+        new_lang = self._sanitize_audience_lang(lang)
+        async with self._ws_lock:
+            if ws not in self._audience_ws:
+                return
+            with self._audience_snap_lock:
+                self._audience_ws[ws] = new_lang
+        await self._send_json_safe(ws, {"type": "lang_switching", "data": {"lang": new_lang}})
+        await self.broadcast({"type": "audience_count", "data": self.get_audience_summary()})
+        history_items = await self._build_audience_history(new_lang, limit=8)
+        # Verify the client hasn't already switched again while backfill ran
+        with self._audience_snap_lock:
+            still_same = self._audience_ws.get(ws) == new_lang
+        if not still_same:
+            return
+        await self._send_json_safe(ws, {"type": "history", "data": history_items})
+        await self._send_json_safe(ws, {"type": "lang_ready", "data": {"lang": new_lang}})
+
+    async def handle_audience_ws_message(self, ws: WebSocket, raw_msg: str) -> None:
+        """Shared safe handler for LAN & Public 4G/5G `/ws/audience` inbound client commands (`ping`, `set_lang`)."""
+        if not raw_msg or len(raw_msg) > 512:
+            return
+        if raw_msg == "ping":
+            await self._send_json_safe(ws, {"type": "pong"})
+            return
+        if raw_msg.startswith("{"):
+            try:
+                data = json.loads(raw_msg)
+            except Exception:
+                return
+            if isinstance(data, dict) and data.get("type") == "set_lang":
+                await self.switch_audience_lang(ws, str(data.get("lang") or "follow"))
 
     async def unregister_audience_ws(self, ws: WebSocket) -> None:
         async with self._ws_lock:
@@ -814,11 +886,16 @@ class EngineRuntime:
 
     def get_audience_summary(self) -> dict[str, Any]:
         with self._audience_snap_lock:
-            count = len(self._audience_ws)
-            langs = sorted({l for l in self._audience_ws.values() if l != "follow"})
+            vals = list(self._audience_ws.values())
+            count = len(vals)
+            lang_counts: dict[str, int] = {}
+            for l in vals:
+                lang_counts[l] = lang_counts.get(l, 0) + 1
+            langs = sorted({l for l in vals if l != "follow"})
         return {
             "connected_count": count,
             "active_languages": langs,
+            "language_counts": lang_counts,
         }
 
     def get_audience_info(self) -> dict[str, Any]:
@@ -876,7 +953,7 @@ class EngineRuntime:
         for aws, alang in aud_items:
             if ev_type == "status" and aud_status_payload is not None:
                 aud_jobs.append((aws, aud_status_payload))
-            elif ev_type in ("partial", "display_freeze"):
+            elif ev_type in ("partial", "display_freeze", "detected_lang"):
                 aud_jobs.append((aws, payload))
             elif ev_type == "history" and isinstance(ev_data, list):
                 if len(ev_data) == 0 or alang == "follow":
@@ -915,6 +992,57 @@ class EngineRuntime:
                         for aws in dead_aud:
                             self._audience_ws.pop(aws, None)
 
+    def _can_parallel_audience_mt(self) -> bool:
+        """True when audience fan-out runs over non-CPU-bound Cloud/Online HTTP APIs."""
+        if self.config.mt_mode == "fast-online":
+            return True
+        if self.config.mt_mode == "cloud-api":
+            creds = self.cloud_quota.get_credentials()
+            if not creds.get("audience_use_cloud", True):
+                return False
+            if creds.get("id") != "soniox" and str(creds.get("api_key", "")).strip():
+                return True
+            g_creds = self.cloud_quota.get_credentials("google")
+            if str(g_creds.get("api_key", "")).strip():
+                return True
+            # Cloud-only fallback (FastOnline) when NLLB isn't downloaded
+            if not self.model_manager.is_nllb_ready():
+                return True
+        return False
+
+    def _get_aud_prefix_tracker(self, lang: str) -> StablePrefixTracker:
+        with self._aud_stable_lock:
+            tracker = self._aud_stable_prefixes.get(lang)
+            if tracker is None:
+                tracker = StablePrefixTracker()
+                self._aud_stable_prefixes[lang] = tracker
+            return tracker
+
+    def _push_audience_lang_payload(self, target_code: str, payload: dict[str, Any]) -> None:
+        if self.loop is None or self.loop.is_closed():
+            return
+
+        async def _push(tc: str = target_code, msg: dict[str, Any] = payload) -> None:
+            async with self._ws_lock:
+                targets = [ws for ws, l in self._audience_ws.items() if l == tc]
+            if not targets:
+                return
+            sem = asyncio.Semaphore(32)
+
+            async def _one(sock: WebSocket) -> bool:
+                async with sem:
+                    return await self._send_json_safe(sock, msg, timeout_s=2.0)
+
+            results = await asyncio.gather(*(_one(ws) for ws in targets))
+            dead_targets = [targets[i] for i, ok in enumerate(results) if not ok]
+            if dead_targets:
+                async with self._ws_lock:
+                    with self._audience_snap_lock:
+                        for dws in dead_targets:
+                            self._audience_ws.pop(dws, None)
+
+        asyncio.run_coroutine_threadsafe(_push(), self.loop)
+
     def _ensure_fanout_worker(self) -> None:
         with self._fanout_lock:
             if self._fanout_thread is None or not self._fanout_thread.is_alive():
@@ -925,6 +1053,65 @@ class EngineRuntime:
                     name="audience-fanout-worker",
                 )
                 self._fanout_thread.start()
+
+    def _ensure_aud_draft_worker(self) -> None:
+        with self._fanout_lock:
+            if self._aud_draft_thread is None or not self._aud_draft_thread.is_alive():
+                self._fanout_stop.clear()
+                self._aud_draft_thread = threading.Thread(
+                    target=self._audience_draft_worker_loop,
+                    daemon=True,
+                    name="audience-draft-worker",
+                )
+                self._aud_draft_thread.start()
+
+    def _translate_and_push_audience_final(
+        self,
+        base_entry: dict[str, Any],
+        tgt: str,
+        removed_ids: list[str],
+    ) -> None:
+        seg_id = str(base_entry.get("id", ""))
+        if seg_id:
+            with self._aud_stable_lock:
+                tr_tracker = self._aud_stable_prefixes.get(tgt)
+            if tr_tracker is not None:
+                tr_tracker.clear_if(seg_id)
+        try:
+            tr = self.translate_text(
+                base_entry["source_text"],
+                base_entry["source_lang"],
+                tgt,
+                mt_mode=self.config.mt_mode,
+                beam_size=1,
+                llm_url=self.config.llm_url,
+                llm_model=self.config.llm_model,
+                llm_api_key=self.config.llm_api_key,
+                is_draft=False,
+                update_slide_state=False,
+                for_audience=True,
+            )
+            self._cache_audience_translation(
+                seg_id,
+                tgt,
+                str(base_entry.get("source_text", "")),
+                tr.translated_text,
+            )
+            custom_entry = {
+                **base_entry,
+                "target_lang": tgt,
+                "translated_text": tr.translated_text,
+                "mt_ms": tr.latency_ms,
+                "mt_engine": tr.engine,
+            }
+            wire_payload = (
+                {"type": "history_patch", "data": {"entry": custom_entry, "removed_ids": removed_ids}}
+                if removed_ids
+                else {"type": "final", "data": custom_entry}
+            )
+            self._push_audience_lang_payload(tgt, wire_payload)
+        except Exception as exc:
+            logger.warning("Audience fan-out translation failed for %s: %s", tgt, exc)
 
     def _fanout_worker_loop(self) -> None:
         while not self._fanout_stop.is_set():
@@ -949,63 +1136,193 @@ class EngineRuntime:
                     if lang != "follow" and lang != base_entry.get("target_lang")
                 }
             )
-            for tgt in extra_langs:
-                if self._fanout_stop.is_set():
-                    break
+            if not extra_langs:
+                continue
+            if len(extra_langs) > 1 and self._can_parallel_audience_mt():
+                futs = [
+                    self._aud_pool.submit(self._translate_and_push_audience_final, base_entry, tgt, removed_ids)
+                    for tgt in extra_langs
+                ]
+                for fut in as_completed(futs):
+                    try:
+                        fut.result()
+                    except Exception:
+                        pass
+            else:
+                for tgt in extra_langs:
+                    if self._fanout_stop.is_set():
+                        break
+                    self._translate_and_push_audience_final(base_entry, tgt, removed_ids)
+
+    def _audience_draft_worker_loop(self) -> None:
+        """
+        Dedicated Live Partial Fan-Out Worker for Multi-Language QR Audience Phones:
+        Translates active speaker partials in parallel (1 call per unique audience language —
+        e.g. 100 Korean phones share 1 request!) with per-language StablePrefixTracker so every
+        attendee's phone streams live subtitles smoothly just like the main black screen.
+        """
+        last_sent_ts: float = 0.0
+        last_sent_key: tuple[str, str, tuple[str, ...]] = ("", "", ())
+        last_sent_seg: str = ""
+        last_sent_wc: int = 0
+
+        while not self._fanout_stop.is_set():
+            job = None
+            with self._aud_draft_lock:
+                if self._pending_aud_partial is not None:
+                    job = self._pending_aud_partial
+                    self._pending_aud_partial = None
+
+            if job is None:
+                self._aud_draft_wakeup.wait(timeout=0.15)
+                self._aud_draft_wakeup.clear()
+                continue
+
+            if not self.config.translate_partials or self.loop is None or self.loop.is_closed():
+                continue
+
+            seg_id = str(job.get("id", ""))
+            with self._partial_lock:
+                if seg_id and seg_id in self._committed_seg_ids:
+                    continue
+
+            with self._audience_snap_lock:
+                snap_langs = list(self._audience_ws.values())
+            primary_tgt = str(job.get("primary_target_lang", self.config.target_lang))
+            extra_langs = tuple(
+                sorted({lang for lang in snap_langs if lang != "follow" and lang != primary_tgt})
+            )
+            if not extra_langs:
+                continue
+
+            src_lang = str(job.get("source_lang", self.config.source_lang))
+            draft_src = self._trim_dangling_tail_for_draft(str(job.get("source_text", "")))
+            if not draft_src:
+                continue
+            key = (draft_src, src_lang, extra_langs)
+            if key == last_sent_key:
+                continue
+
+            is_non_spaced = src_lang.startswith(_NON_SPACED_SCRIPT_PREFIXES)
+            wc_now = max(len(draft_src.split()), len(draft_src) // 4) if is_non_spaced else len(draft_src.split())
+            now = time.perf_counter()
+            same_seg = seg_id == last_sent_seg
+            elapsed_s = now - last_sent_ts
+            is_http_parallel = self._can_parallel_audience_mt()
+            base_debounce = 0.65 if is_http_parallel else 0.90
+
+            if not same_seg:
+                min_first = 3 if is_non_spaced else 4
+                need_wait = wc_now < min_first and elapsed_s < 0.85
+            else:
+                min_delta = 3 if is_http_parallel else 4
+                need_wait = elapsed_s < base_debounce or ((wc_now - last_sent_wc) < min_delta and elapsed_s < 1.15)
+
+            if need_wait:
+                with self._aud_draft_lock:
+                    if self._pending_aud_partial is None:
+                        self._pending_aud_partial = job
+                self._aud_draft_wakeup.wait(timeout=0.10)
+                self._aud_draft_wakeup.clear()
+                continue
+
+            # Yield local CPU while primary Final MT is running if audience MT uses CPU offline models
+            if (not is_http_parallel) and (self._final_mt_busy or not self._final_mt_queue.empty()):
+                with self._aud_draft_lock:
+                    if self._pending_aud_partial is None:
+                        self._pending_aud_partial = job
+                self._aud_draft_wakeup.wait(timeout=0.12)
+                self._aud_draft_wakeup.clear()
+                continue
+
+            speaker = str(job.get("speaker", ""))
+
+            def _run_one_lang(tgt_code: str) -> None:
                 try:
                     tr = self.translate_text(
-                        base_entry["source_text"],
-                        base_entry["source_lang"],
-                        tgt,
+                        draft_src,
+                        src_lang,
+                        tgt_code,
                         mt_mode=self.config.mt_mode,
                         beam_size=1,
                         llm_url=self.config.llm_url,
                         llm_model=self.config.llm_model,
                         llm_api_key=self.config.llm_api_key,
+                        is_draft=True,
                         update_slide_state=False,
+                        for_audience=True,
                     )
-                    self._cache_audience_translation(
-                        str(base_entry.get("id", "")),
-                        tgt,
-                        str(base_entry.get("source_text", "")),
-                        tr.translated_text,
-                    )
-                    custom_entry = {
-                        **base_entry,
-                        "target_lang": tgt,
-                        "translated_text": tr.translated_text,
-                        "mt_ms": tr.latency_ms,
-                        "mt_engine": tr.engine,
-                    }
-                    wire_payload = (
-                        {"type": "history_patch", "data": {"entry": custom_entry, "removed_ids": removed_ids}}
-                        if removed_ids
-                        else {"type": "final", "data": custom_entry}
-                    )
-
-                    async def _push(target_code=tgt, payload=wire_payload) -> None:
-                        async with self._ws_lock:
-                            targets = [ws for ws, l in self._audience_ws.items() if l == target_code]
-                        if not targets:
+                    with self._partial_lock:
+                        if seg_id and seg_id in self._committed_seg_ids:
                             return
-                        sem = asyncio.Semaphore(32)
-
-                        async def _one(sock: WebSocket) -> bool:
-                            async with sem:
-                                return await self._send_json_safe(sock, payload, timeout_s=2.0)
-
-                        results = await asyncio.gather(*(_one(ws) for ws in targets))
-                        dead_targets = [targets[i] for i, ok in enumerate(results) if not ok]
-                        if dead_targets:
-                            async with self._ws_lock:
-                                with self._audience_snap_lock:
-                                    for dws in dead_targets:
-                                        self._audience_ws.pop(dws, None)
-
-                    if self.loop and not self.loop.is_closed():
-                        asyncio.run_coroutine_threadsafe(_push(), self.loop)
+                    tracker = self._get_aud_prefix_tracker(tgt_code)
+                    st_txt, unst_txt, stabilized = tracker.update(seg_id, tgt_code, tr.translated_text)
+                    self._push_audience_lang_payload(
+                        tgt_code,
+                        {
+                            "type": "partial_mt",
+                            "data": {
+                                "id": seg_id,
+                                "translated_text": stabilized,
+                                "stable_text": st_txt,
+                                "unstable_text": unst_txt,
+                                "source_lang": src_lang,
+                                "target_lang": tgt_code,
+                                "speaker": speaker,
+                                "mt_ms": round(tr.latency_ms, 1),
+                                "mt_engine": tr.engine,
+                            },
+                        },
+                    )
                 except Exception as exc:
-                    logger.warning("Audience fan-out translation failed for %s: %s", tgt, exc)
+                    logger.debug("Audience live partial fan-out skipped for %s: %s", tgt_code, exc)
+
+            if len(extra_langs) > 1 and is_http_parallel:
+                futs = [self._aud_pool.submit(_run_one_lang, tgt) for tgt in extra_langs]
+                for fut in as_completed(futs):
+                    try:
+                        fut.result()
+                    except Exception:
+                        pass
+            else:
+                for tgt in extra_langs:
+                    if self._fanout_stop.is_set():
+                        break
+                    _run_one_lang(tgt)
+
+            last_sent_ts = time.perf_counter()
+            last_sent_key = key
+            last_sent_seg = seg_id
+            last_sent_wc = wc_now
+
+    def _fanout_audience_partial(
+        self,
+        seg_id: str,
+        source_text: str,
+        source_lang: str,
+        primary_target_lang: str,
+        speaker: str = "",
+    ) -> None:
+        """Coalesce and schedule live partial translation for connected non-follow QR languages."""
+        if not self.config.translate_partials or not source_text or self.loop is None or self.loop.is_closed():
+            return
+        with self._audience_snap_lock:
+            snap_langs = list(self._audience_ws.values())
+        if not snap_langs:
+            return
+        has_extra = any(lang != "follow" and lang != primary_target_lang for lang in snap_langs)
+        if not has_extra:
+            return
+        self._ensure_aud_draft_worker()
+        with self._aud_draft_lock:
+            self._pending_aud_partial = {
+                "id": seg_id,
+                "source_text": source_text,
+                "source_lang": source_lang,
+                "primary_target_lang": primary_target_lang,
+                "speaker": speaker,
+            }
+        self._aud_draft_wakeup.set()
 
     def _fanout_audience_final(self, entry: dict[str, Any]) -> None:
         """Enqueue a committed sentence onto the bounded FIFO audience fan-out worker."""
@@ -1508,6 +1825,7 @@ class EngineRuntime:
         context: Optional[list[tuple[str, str]]] = None,
         is_draft: bool = False,
         update_slide_state: bool = False,
+        for_audience: bool = False,
     ) -> TranslationResult:
         clean = self.glossary.apply_asr_fixes(text.strip())
         if not clean:
@@ -1558,40 +1876,61 @@ class EngineRuntime:
         )
 
         # 0) Official Cloud API Mode (`cloud-api`: Google Cloud / Microsoft Azure F0 / Google Gemini)
-        #    HYBRID ARCHITECTURE (saves ~85% monthly quota!):
-        #    - Live drafts (`is_draft=True` when `draft_offline=True`): ALWAYS skip Cloud API and use Local Offline!
-        #    - Final sentences (`is_draft=False`): Check API key & monthly hard cap ($0 guard) -> call official Cloud API
-        #      -> record usage only on cache misses -> fall back seamlessly to Offline SOTA on cap/offline/error!
+        #    - For primary screen: honors `draft_offline` flag (False = 100% Cloud live drafts & finals).
+        #    - For multi-language QR audience (`for_audience=True`): honors `audience_use_cloud`, allows
+        #      live streaming `partial_mt` + `final` over Cloud API, and when main provider is `soniox`
+        #      automatically leverages any saved Google/Azure/Gemini Cloud key (~100ms, 0% CPU)!
         if mt_mode == "cloud-api":
-            creds = self.cloud_quota.get_credentials()
-            pid = creds["id"]
-            # Soniox is an end-to-end live audio streaming STT+MT engine (handled in start_session),
-            # not a text-only MT API — fall through silently to local Offline SOTA for Quick Translate,
-            # Demo Simulation, and multi-language Audience fan-out without triggering error cooldown.
-            should_call_cloud = (pid != "soniox") and ((not is_draft) or (not creds.get("draft_offline", True)))
+            primary_creds = self.cloud_quota.get_credentials()
+            eff_creds = primary_creds
+            if for_audience:
+                if not primary_creds.get("audience_use_cloud", True):
+                    eff_creds = None
+                elif primary_creds["id"] == "soniox":
+                    eff_creds = None
+                    for alt_pid in ("google", "azure", "gemini"):
+                        cand = self.cloud_quota.get_credentials(alt_pid)
+                        if str(cand.get("api_key", "")).strip() and self.cloud_quota.can_spend(alt_pid, len(clean)):
+                            eff_creds = cand
+                            break
+            elif primary_creds["id"] == "soniox":
+                # Soniox is an end-to-end audio WebSocket STT+MT engine; check saved Google key for Quick Translate
+                eff_creds = None
+                g_cand = self.cloud_quota.get_credentials("google")
+                if str(g_cand.get("api_key", "")).strip() and self.cloud_quota.can_spend("google", len(clean)):
+                    eff_creds = g_cand
+
+            pid = eff_creds["id"] if eff_creds else ""
+            should_call_cloud = bool(
+                eff_creds
+                and pid != "soniox"
+                and (for_audience or (not is_draft) or (not eff_creds.get("draft_offline", False)))
+            )
             in_cooldown = time.time() < self._cloud_cooldown_until
-            if should_call_cloud and not in_cooldown:
-                if not str(creds.get("api_key", "")).strip():
-                    with self._cloud_notice_lock:
-                        key_msg = "Chưa cấu hình Cloud API Key — đang tự dịch bằng Offline."
-                        if self._cloud_fallback_reason != key_msg:
-                            self._cloud_fallback_reason = key_msg
-                            self._cloud_cooldown_until = time.time() + 120
-                            self.broadcast_threadsafe(
-                                {"type": "cloud_notice", "data": {"message": key_msg, "cooldown_s": 120}}
-                            )
+            if should_call_cloud and not in_cooldown and eff_creds is not None:
+                if not str(eff_creds.get("api_key", "")).strip():
+                    if not for_audience:
+                        with self._cloud_notice_lock:
+                            key_msg = "Chưa cấu hình Cloud API Key — đang tự dịch bằng Offline."
+                            if self._cloud_fallback_reason != key_msg:
+                                self._cloud_fallback_reason = key_msg
+                                self._cloud_cooldown_until = time.time() + 120
+                                self.broadcast_threadsafe(
+                                    {"type": "cloud_notice", "data": {"message": key_msg, "cooldown_s": 120}}
+                                )
                 elif not self.cloud_quota.can_spend(pid, len(clean)):
-                    with self._cloud_notice_lock:
-                        cap_msg = "Đã chạm ngưỡng miễn phí tháng này ($0) — đang tự dịch bằng Offline."
-                        if self._cloud_fallback_reason != cap_msg:
-                            self._cloud_fallback_reason = cap_msg
-                            self._cloud_cooldown_until = time.time() + 120
-                            self.broadcast_threadsafe(
-                                {"type": "cloud_notice", "data": {"message": cap_msg, "cooldown_s": 120}}
-                            )
+                    if not for_audience:
+                        with self._cloud_notice_lock:
+                            cap_msg = "Đã chạm ngưỡng miễn phí tháng này ($0) — đang tự dịch bằng Offline."
+                            if self._cloud_fallback_reason != cap_msg:
+                                self._cloud_fallback_reason = cap_msg
+                                self._cloud_cooldown_until = time.time() + 120
+                                self.broadcast_threadsafe(
+                                    {"type": "cloud_notice", "data": {"message": cap_msg, "cooldown_s": 120}}
+                                )
                 else:
                     try:
-                        adapter = self._get_cloud_translator(creds)
+                        adapter = self._get_cloud_translator(eff_creds)
                         if pid == "gemini":
                             res = adapter.translate(
                                 clean,
@@ -1623,8 +1962,10 @@ class EngineRuntime:
                                 cached=res.cached,
                             )
                     except Exception as exc:
-                        # Record friendly status + enter cooldown, then fall back seamlessly to Offline SOTA!
-                        self._record_cloud_error(pid, exc)
+                        if not for_audience:
+                            self._record_cloud_error(pid, exc)
+                        else:
+                            logger.debug("Audience cloud MT fallback (%s -> %s): %s", source_lang, target_lang, exc)
 
         # v0.9.2 Lightweight Faithful Offline Architecture (0% GPU by default!):
         # - `auto-offline` & `light-offline`: NEVER launch heavy `Hy-MT2` llama-server (saves 1.31 GB RAM & GPU!).
@@ -1724,6 +2065,14 @@ class EngineRuntime:
                 return _finish(ev_res)
 
         # 4) Offline NLLB-200-600M INT8 (0% GPU, faithful beam=2 for finals across all 202 langs)
+        #    Cloud-only safety net: if running in `cloud-api` mode (e.g. Soniox without Google key)
+        #    and NLLB-600M isn't downloaded locally, fall back gracefully to 0%-CPU `FastOnlineTranslator`
+        #    so multi-language QR phones still receive live Korean/Japanese/Chinese subtitles!
+        if mt_mode == "cloud-api" and not self.model_manager.is_nllb_ready():
+            try:
+                return _finish(self._fast_online.translate(masked, source_lang, target_lang))
+            except Exception:
+                pass
         nllb = self.ensure_nllb_loaded()
         return _finish(nllb.translate(masked, source_lang, target_lang, beam_size=eff_beam))
 
@@ -1785,8 +2134,10 @@ class EngineRuntime:
         """Verify whether a manually pinned ASR engine actually supports `lang_code`."""
         if engine_id == "soniox-cloud":
             return lang_code == "auto" or bool(nllb_to_soniox_iso(lang_code))
+        if engine_id == "google-cloud-stt":
+            return lang_code == "auto" or (lang_code in NLLB_TO_GOOGLE_STT_LOCALE)
         if lang_code == "auto":
-            return not engine_id or engine_id in ("auto", "whisper-turbo", "soniox-cloud")
+            return not engine_id or engine_id in ("auto", "whisper-turbo", "soniox-cloud", "google-cloud-stt")
         if not engine_id or engine_id in ("auto", "whisper-turbo", "apple-native"):
             return True
         if engine_id in ("zipformer-30m-streaming", "viet-asr"):
@@ -2546,6 +2897,7 @@ class EngineRuntime:
                 )
                 if not self.config.translate_partials:
                     return
+                self._fanout_audience_partial(seg_id, clean_orig, src_nllb, tgt_lang, speaker=eff_speaker)
                 if trans.strip():
                     stable_text, unstable_text, stabilized = self._stable_prefix.update(
                         seg_id, tgt_lang, trans.strip()
@@ -2702,7 +3054,17 @@ class EngineRuntime:
                         sample_rate=SAMPLE_RATE,
                         vad_model_path=vad_p,
                         hotwords=self._get_glossary_hotwords(),
+                        auto_langs=g_creds.get("google_auto_langs"),
                         on_async_output=self._enqueue_asr_output,
+                        on_fatal_error=lambda code, msg: self.broadcast_threadsafe(
+                            {
+                                "type": "cloud_notice",
+                                "data": {
+                                    "message": f"Google Speech-to-Text lỗi ({code}): {msg}",
+                                    "cooldown_s": 120,
+                                },
+                            }
+                        ),
                         pause_commit_s=pause_s,
                         max_utterance_s=max_utt_s,
                     )
@@ -3175,8 +3537,9 @@ class EngineRuntime:
                 self._file_job_cancel.set()
             except Exception:
                 pass
-        # Stop audience fan-out worker cleanly
+        # Stop audience fan-out workers cleanly
         self._fanout_stop.set()
+        self._aud_draft_wakeup.set()
         try:
             self._fanout_queue.put_nowait(None)
         except queue.Full:
@@ -3184,6 +3547,13 @@ class EngineRuntime:
         if self._fanout_thread is not None and self._fanout_thread.is_alive():
             self._fanout_thread.join(timeout=1.5)
         self._fanout_thread = None
+        if self._aud_draft_thread is not None and self._aud_draft_thread.is_alive():
+            self._aud_draft_thread.join(timeout=1.5)
+        self._aud_draft_thread = None
+        try:
+            self._aud_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
 
         with self._model_lock:
             if self._hymt2 is not None:
@@ -4207,6 +4577,13 @@ class EngineRuntime:
                             "target_lang": tgt_lang,
                         }
                     self._draft_wakeup.set()
+                    self._fanout_audience_partial(
+                        seg_id,
+                        combined,
+                        src_lang,
+                        tgt_lang,
+                        speaker="self" if cfg.audio_source == "dual" else "",
+                    )
                 return
 
             if out.kind == "final":
@@ -5062,6 +5439,7 @@ class EngineRuntime:
                     }
                 )
                 if self.config.translate_partials:
+                    self._fanout_audience_partial(seg_id, partial_src, src, tgt)
                     try:
                         mt = self.translate_text(
                             partial_src,
@@ -5350,7 +5728,40 @@ def api_translate(req: TranslateTextRequest):
             llm_model=req.llm_model,
             llm_api_key=req.llm_api_key,
         )
-        return asdict(res)
+        out = asdict(res)
+        if req.publish_to_room and res.source_text.strip():
+            seg_id = uuid.uuid4().hex[:10]
+            eff_wc = (
+                max(len(res.source_text.split()), len(res.source_text) // 4)
+                if eff_src.startswith(_NON_SPACED_SCRIPT_PREFIXES)
+                else len(res.source_text.split())
+            )
+            entry = {
+                "id": seg_id,
+                "paragraph_id": runtime._assign_paragraph_id(eff_wc, eff_src, req.target_lang),
+                "speaker": "",
+                "source_text": res.source_text,
+                "translated_text": res.translated_text,
+                "source_lang": eff_src,
+                "target_lang": req.target_lang,
+                "asr_ms": 0.0,
+                "pass2_ms": 0.0,
+                "mt_ms": res.latency_ms,
+                "mt_engine": res.engine,
+                "timestamp": time.strftime("%H:%M:%S"),
+            }
+            with runtime._history_lock:
+                runtime._history.append(entry)
+                if len(runtime._history) > 300:
+                    runtime._history = runtime._history[-300:]
+            runtime.broadcast_threadsafe({"type": "final", "data": entry})
+            try:
+                runtime._fanout_audience_final(entry)
+            except Exception as exc:
+                logger.warning("Quick-translate audience fan-out failed: %s", exc)
+            out["id"] = seg_id
+            out["entry"] = entry
+        return out
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -5420,6 +5831,8 @@ def api_cloud_update(req: CloudConfigUpdateRequest):
     prev_provider = runtime.cloud_quota.get_public_status().get("provider")
     data = runtime.cloud_quota.update(req.model_dump(exclude_none=True))
     runtime.clear_cloud_cooldown()
+    if runtime._google_stt_asr is not None and isinstance(data.get("google_auto_langs"), list):
+        runtime._google_stt_asr.set_auto_langs(data["google_auto_langs"])
     if (
         runtime._listening
         and runtime.config.mt_mode == "cloud-api"
@@ -5847,8 +6260,7 @@ async def ws_audience_endpoint(ws: WebSocket, lang: str = "follow", pin: str = "
         await runtime.register_audience_ws(ws, lang=lang)
         while True:
             msg = await ws.receive_text()
-            if msg == "ping":
-                await ws.send_json({"type": "pong"})
+            await runtime.handle_audience_ws_message(ws, msg)
     except (WebSocketDisconnect, Exception):
         pass
     finally:

@@ -564,8 +564,99 @@ AUDIENCE_HTML = (
     }
     .card.live {
       border-color: var(--border-strong);
-      border-left: 3px solid var(--brand);
+      border-left: 3.5px solid var(--brand);
       background: var(--card-live);
+      box-shadow: 0 8px 26px rgba(196, 0, 15, 0.18);
+    }
+    .quick-langs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      padding: 1px 0 2px;
+      margin: 0 -2px;
+    }
+    .quick-langs::-webkit-scrollbar { display: none; }
+    .qchip {
+      flex-shrink: 0;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--ctrl-bg);
+      color: var(--text-1);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+    .qchip:hover {
+      background: var(--ctrl-hover);
+      color: var(--text);
+    }
+    .qchip.active {
+      background: linear-gradient(135deg, #c4000f, #dc2626);
+      border-color: transparent;
+      color: #ffffff;
+      box-shadow: 0 2px 8px rgba(196, 0, 15, 0.32);
+    }
+    .lang-banner {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 7px 14px;
+      background: var(--accent-soft);
+      border-bottom: 1px solid var(--border-strong);
+      color: var(--accent-text);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .lang-banner.show { display: flex; }
+    .mt-stable { color: var(--text); }
+    .mt-unstable { color: var(--tgt-live); opacity: 0.88; }
+    .live-caret {
+      display: inline-block;
+      width: 2.5px;
+      height: 0.92em;
+      margin-left: 3px;
+      vertical-align: -0.1em;
+      border-radius: 2px;
+      background: var(--accent);
+      animation: audCaret 0.95s ease-in-out infinite;
+    }
+    @keyframes audCaret {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.18; }
+    }
+    .live-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      vertical-align: middle;
+    }
+    .live-dots span {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent-text);
+      animation: audDot 1.1s ease-in-out infinite;
+    }
+    .live-dots span:nth-child(2) { animation-delay: 0.18s; }
+    .live-dots span:nth-child(3) { animation-delay: 0.36s; }
+    @keyframes audDot {
+      0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
+      40% { opacity: 1; transform: scale(1.1); }
+    }
+    main.switching .card:not(.live) {
+      opacity: 0.52;
+      transition: opacity 0.18s ease;
     }
     .meta {
       display: flex;
@@ -816,7 +907,7 @@ AUDIENCE_HTML = (
               <span>DAU Voice</span>
               <span class="pro">PRO</span>
             </div>
-            <div class="brand-sub">Phụ đề Hội nghị Trực tiếp</div>
+            <div class="brand-sub" id="brandSub">Phụ đề Hội nghị Trực tiếp</div>
           </div>
         </div>
         <div class="hdr-right">
@@ -846,18 +937,36 @@ AUDIENCE_HTML = (
           <select id="langSelect" title="Chọn ngôn ngữ phụ đề của bạn" aria-label="Chọn ngôn ngữ phụ đề">
             <option value="follow">Theo màn hình chính</option>
             <option value="eng_Latn">English (Tiếng Anh)</option>
+            <option value="vie_Latn">Tiếng Việt</option>
+            <option value="kor_Hang">한국어 (Tiếng Hàn)</option>
+            <option value="jpn_Jpan">日本語 (Tiếng Nhật)</option>
+            <option value="zho_Hans">简体中文 (Tiếng Trung)</option>
+            <option value="zho_Hant">繁體中文 (Đài Loan)</option>
             <option value="tha_Thai">ไทย (Tiếng Thái)</option>
             <option value="lao_Laoo">ລາວ (Tiếng Lào)</option>
             <option value="khm_Khmr">ភាសាខ្មែរ (Khmer)</option>
-            <option value="vie_Latn">Tiếng Việt</option>
-            <option value="zho_Hans">简体中文 (Tiếng Trung)</option>
-            <option value="zho_Hant">繁體中文 (Đài Loan)</option>
-            <option value="jpn_Jpan">日本語 (Tiếng Nhật)</option>
-            <option value="kor_Hang">한국어 (Tiếng Hàn)</option>
             <option value="fra_Latn">Français (Tiếng Pháp)</option>
             <option value="deu_Latn">Deutsch (Tiếng Đức)</option>
             <option value="spa_Latn">Español (Tây Ban Nha)</option>
             <option value="rus_Cyrl">Русский (Tiếng Nga)</option>
+            <option value="ind_Latn">Bahasa Indonesia</option>
+            <option value="zsm_Latn">Bahasa Melayu (Malaysia)</option>
+            <option value="ita_Latn">Italiano (Tiếng Ý)</option>
+            <option value="por_Latn">Português (Bồ Đào Nha)</option>
+            <option value="arb_Arab">العربية (Tiếng Ả Rập)</option>
+            <option value="hin_Deva">हिन्दी (Tiếng Hindi)</option>
+            <option value="mya_Mymr">မြန်မာ (Tiếng Myanmar)</option>
+            <option value="tgl_Latn">Tagalog (Philippines)</option>
+            <option value="nld_Latn">Nederlands (Hà Lan)</option>
+            <option value="pol_Latn">Polski (Ba Lan)</option>
+            <option value="tur_Latn">Türkçe (Thổ Nhĩ Kỳ)</option>
+            <option value="ukr_Cyrl">Українська (Ukraina)</option>
+            <option value="ces_Latn">Čeština (Tiếng Séc)</option>
+            <option value="swe_Latn">Svenska (Thụy Điển)</option>
+            <option value="dan_Latn">Dansk (Đan Mạch)</option>
+            <option value="fin_Latn">Suomi (Phần Lan)</option>
+            <option value="nob_Latn">Norsk (Na Uy)</option>
+            <option value="ell_Grek">Ελληνικά (Hy Lạp)</option>
           </select>
         </div>
 
@@ -885,7 +994,24 @@ AUDIENCE_HTML = (
           </div>
         </div>
       </div>
+
+      <div class="quick-langs" id="quickLangs" role="group" aria-label="Chọn nhanh ngôn ngữ phụ đề">
+        <button type="button" class="qchip active" data-lang="follow">Màn chính</button>
+        <button type="button" class="qchip" data-lang="eng_Latn">English</button>
+        <button type="button" class="qchip" data-lang="kor_Hang">한국어</button>
+        <button type="button" class="qchip" data-lang="jpn_Jpan">日本語</button>
+        <button type="button" class="qchip" data-lang="zho_Hans">中文</button>
+        <button type="button" class="qchip" data-lang="vie_Latn">Tiếng Việt</button>
+        <button type="button" class="qchip" data-lang="tha_Thai">ไทย</button>
+        <button type="button" class="qchip" data-lang="fra_Latn">Français</button>
+        <button type="button" class="qchip" data-lang="deu_Latn">Deutsch</button>
+      </div>
     </header>
+
+    <div class="lang-banner" id="langBanner" role="status" aria-live="polite">
+      <span class="live-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span id="langBannerText">Đang chuyển ngôn ngữ phụ đề...</span>
+    </div>
 
     <main id="feed">
       <div class="empty-card" id="emptyState">
@@ -969,8 +1095,12 @@ AUDIENCE_HTML = (
     const emptyState = document.getElementById("emptyState");
     const statusPill = document.getElementById("statusPill");
     const statusText = document.getElementById("statusText");
+    const brandSub = document.getElementById("brandSub");
     const langSelect = document.getElementById("langSelect");
     const langLabel = document.getElementById("langLabel");
+    const quickLangs = document.getElementById("quickLangs");
+    const langBanner = document.getElementById("langBanner");
+    const langBannerText = document.getElementById("langBannerText");
     const btnBilingual = document.getElementById("btnBilingual");
     const btnTheme = document.getElementById("btnTheme");
     const jumpBtn = document.getElementById("jumpBtn");
@@ -983,6 +1113,31 @@ AUDIENCE_HTML = (
     const pinForm = document.getElementById("pinForm");
     const pinInput = document.getElementById("pinInput");
     const pinErr = document.getElementById("pinErr");
+
+    const SHORT_LANG_NAMES = {
+      auto: "Tự nhận",
+      vie_Latn: "Việt",
+      eng_Latn: "English",
+      kor_Hang: "한국어",
+      jpn_Jpan: "日本語",
+      zho_Hans: "中文",
+      zho_Hant: "繁體中文",
+      tha_Thai: "ไทย",
+      lao_Laoo: "ລາວ",
+      khm_Khmr: "Khmer",
+      fra_Latn: "Français",
+      deu_Latn: "Deutsch",
+      spa_Latn: "Español",
+      rus_Cyrl: "Русский",
+      ind_Latn: "Indonesia",
+      zsm_Latn: "Melayu",
+      ita_Latn: "Italiano",
+      por_Latn: "Português",
+      arb_Arab: "العربية",
+      hin_Deva: "हिन्दी",
+      mya_Mymr: "Myanmar",
+      tgl_Latn: "Tagalog",
+    };
 
     if (emptyChipText && location.protocol === "https:") {
       emptyChipText.textContent = "Kết nối HTTPS bảo mật • Hoạt động qua 4G/5G & Wi-Fi";
@@ -1020,18 +1175,65 @@ AUDIENCE_HTML = (
     let fontSize = 20;
     let showSource = true;
     const urlParams = new URLSearchParams(location.search);
-    let selectedLang = urlParams.get("lang") || "follow";
+    const savedLang = (() => { try { return localStorage.getItem("voicerecore-aud-lang") || ""; } catch { return ""; } })();
+    let selectedLang = urlParams.get("lang") || savedLang || "follow";
     let roomPin = (urlParams.get("pin") || "").trim();
     if ([...langSelect.options].some(o => o.value === selectedLang)) {
       langSelect.value = selectedLang;
     } else {
       selectedLang = langSelect.value || "follow";
     }
-    function syncLangLabel() {
+
+    let hostSourceLang = "vie_Latn";
+    let hostSourceName = "Tiếng Việt";
+    let hostTargetLang = "eng_Latn";
+    let hostTargetName = "English";
+    let detectedSourceLang = "";
+    let detectedSourceName = "";
+    let hostTranslatePartials = true;
+
+    function shortNameFor(code, fallback) {
+      return SHORT_LANG_NAMES[code] || fallback || code;
+    }
+
+    function syncBrandSub() {
+      if (!brandSub) return;
+      const srcTxt = hostSourceLang === "auto"
+        ? (detectedSourceName ? `Tự nhận (${detectedSourceName})` : "Tự nhận diện")
+        : (hostSourceName || shortNameFor(hostSourceLang, "Gốc"));
+      const tgtTxt = selectedLang === "follow"
+        ? (hostTargetName || shortNameFor(hostTargetLang, "Đích"))
+        : shortNameFor(selectedLang, langLabel ? langLabel.textContent : selectedLang);
+      brandSub.textContent = `${srcTxt} → ${tgtTxt}`;
+    }
+
+    function syncLangUI() {
+      if ([...langSelect.options].some(o => o.value === selectedLang)) {
+        langSelect.value = selectedLang;
+      }
       const opt = langSelect.options[langSelect.selectedIndex];
       if (langLabel && opt) langLabel.textContent = opt.textContent;
+      if (quickLangs) {
+        for (const btn of quickLangs.querySelectorAll(".qchip")) {
+          btn.classList.toggle("active", btn.getAttribute("data-lang") === selectedLang);
+        }
+      }
+      syncBrandSub();
     }
-    syncLangLabel();
+    syncLangUI();
+
+    function setSwitchingBanner(on, langCode) {
+      if (!langBanner || !langBannerText) return;
+      if (on) {
+        const lbl = langCode === "follow" ? "Theo màn hình chính" : shortNameFor(langCode, langCode);
+        langBannerText.textContent = `Đang chuyển phụ đề sang ${lbl}...`;
+        langBanner.classList.add("show");
+        feed.classList.add("switching");
+      } else {
+        langBanner.classList.remove("show");
+        feed.classList.remove("switching");
+      }
+    }
 
     let entries = [];
     let partial = null;
@@ -1089,9 +1291,33 @@ AUDIENCE_HTML = (
       return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
+    function renderSpeakerBadge(spkStr) {
+      const s = String(spkStr || "");
+      if (s === "remote") {
+        return `<span class="badge remote">${ICON_HEADPHONES}<span>Đối tác</span></span>`;
+      }
+      if (s === "self") {
+        return `<span class="badge">${ICON_MIC}<span>Diễn giả</span></span>`;
+      }
+      if (/^S\d+$/i.test(s)) {
+        const num = parseInt(s.slice(1), 10) || 1;
+        const cls = num % 2 === 0 ? "badge spk2" : "badge";
+        return `<span class="${cls}">${ICON_MIC}<span>Diễn giả ${num}</span></span>`;
+      }
+      return "";
+    }
+
+    function hasLiveCardContent() {
+      if (!partial) return false;
+      const hasMt = Boolean(partial.translated_text || partial.stable_text || partial.unstable_text);
+      return hasMt || (hostTranslatePartials && Boolean((partial.source_text || "").trim()));
+    }
+
     function renderLiveBar() {
       const txt = (partial && partial.source_text ? partial.source_text : "").trim();
-      if (txt) {
+      // When the full live translating card (like the main black screen) is already rendered in `#feed`,
+      // keep the footer hidden to avoid duplicate text; show footer only in calm finals-only mode.
+      if (txt && !hasLiveCardContent()) {
         liveSrcText.textContent = txt;
         liveFooter.classList.add("show");
       } else {
@@ -1099,10 +1325,39 @@ AUDIENCE_HTML = (
       }
     }
 
+    function renderLiveCardHtml() {
+      if (!hasLiveCardContent() || !partial) return "";
+      const srcCode = partial.source_lang || detectedSourceLang || hostSourceLang;
+      const srcTag = shortNameFor(srcCode, "");
+      const spkBadge = renderSpeakerBadge(partial.speaker);
+      const srcTxt = (partial.source_text || "").trim();
+      let tgtInner = "";
+      if (partial.stable_text || partial.unstable_text) {
+        const st = partial.stable_text ? `<span class="mt-stable">${escapeHtml(partial.stable_text)}</span>` : "";
+        const sp = partial.stable_text && partial.unstable_text ? " " : "";
+        const un = partial.unstable_text ? `<span class="mt-unstable">${escapeHtml(partial.unstable_text)}</span>` : "";
+        tgtInner = `${st}${sp}${un}<span class="live-caret" aria-hidden="true"></span>`;
+      } else if (partial.translated_text) {
+        tgtInner = `<span class="mt-stable">${escapeHtml(partial.translated_text)}</span><span class="live-caret" aria-hidden="true"></span>`;
+      } else {
+        tgtInner = `<span class="live-dots" aria-label="Đang dịch trực tiếp"><span></span><span></span><span></span></span>`;
+      }
+      const liveTitle = srcTag ? `Đang nghe (${escapeHtml(srcTag)}) & dịch trực tiếp...` : "Đang nghe & dịch trực tiếp...";
+      return `<div class="card live" id="liveCard">
+        <div class="meta">
+          <span class="meta-live"><span class="live-dot" aria-hidden="true"></span><span>${liveTitle}</span></span>
+          ${spkBadge}
+        </div>
+        ${showSource && srcTxt ? `<div class="src" style="font-size:${Math.max(13, fontSize - 5)}px">${escapeHtml(srcTxt)}</div>` : ""}
+        <div class="tgt" style="font-size:${fontSize}px">${tgtInner}</div>
+      </div>`;
+    }
+
     function render() {
       renderLiveBar();
       const grouped = groupByParagraph(entries);
-      if (grouped.length === 0) {
+      const liveHtml = renderLiveCardHtml();
+      if (grouped.length === 0 && !liveHtml) {
         feed.innerHTML = "";
         feed.appendChild(emptyState);
         return;
@@ -1110,24 +1365,15 @@ AUDIENCE_HTML = (
       let html = "";
       for (let i = 0; i < grouped.length; i++) {
         const item = grouped[i];
-        const isLatest = i === grouped.length - 1;
-        const spkStr = String(item.speaker || "");
-        let spkBadge = "";
-        if (spkStr === "remote") {
-          spkBadge = `<span class="badge remote">${ICON_HEADPHONES}<span>Đối tác</span></span>`;
-        } else if (spkStr === "self") {
-          spkBadge = `<span class="badge">${ICON_MIC}<span>Diễn giả</span></span>`;
-        } else if (/^S\d+$/i.test(spkStr)) {
-          const num = parseInt(spkStr.slice(1), 10) || 1;
-          const cls = num % 2 === 0 ? "badge spk2" : "badge";
-          spkBadge = `<span class="${cls}">${ICON_MIC}<span>Diễn giả ${num}</span></span>`;
-        }
+        const isLatest = i === grouped.length - 1 && !liveHtml;
+        const spkBadge = renderSpeakerBadge(item.speaker);
         html += `<div class="card${isLatest ? " latest" : ""}">
           <div class="meta"><span>${escapeHtml(item.timestamp || "")}</span>${spkBadge}</div>
           ${showSource ? `<div class="src" style="font-size:${Math.max(13, fontSize - 5)}px">${escapeHtml(item.source_text)}</div>` : ""}
           <div class="tgt" style="font-size:${fontSize}px">${escapeHtml(item.translated_text || "—")}</div>
         </div>`;
       }
+      html += liveHtml;
       feed.innerHTML = html;
       if (pinnedBottom) feed.scrollTop = feed.scrollHeight;
     }
@@ -1153,11 +1399,22 @@ AUDIENCE_HTML = (
     document.getElementById("btnPlus").addEventListener("click", () => {
       fontSize = Math.min(40, fontSize + 2); render();
     });
-    langSelect.addEventListener("change", () => {
-      selectedLang = langSelect.value;
-      syncLangLabel();
-      entries = [];
+
+    function selectAudienceLanguage(nextLang) {
+      if (!nextLang || nextLang === selectedLang) return;
+      selectedLang = nextLang;
+      try { localStorage.setItem("voicerecore-aud-lang", selectedLang); } catch {}
+      syncLangUI();
       partial = null;
+      // Seamless zero-disconnect language switch over active WebSocket!
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        setSwitchingBanner(true, selectedLang);
+        try {
+          ws.send(JSON.stringify({ type: "set_lang", lang: selectedLang }));
+          return;
+        } catch {}
+      }
+      entries = [];
       render();
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
@@ -1169,7 +1426,19 @@ AUDIENCE_HTML = (
         ws = null;
       }
       connect();
+    }
+
+    langSelect.addEventListener("change", () => {
+      selectAudienceLanguage(langSelect.value);
     });
+    if (quickLangs) {
+      quickLangs.addEventListener("click", (e) => {
+        const btn = e.target.closest(".qchip");
+        if (!btn) return;
+        const code = btn.getAttribute("data-lang");
+        if (code) selectAudienceLanguage(code);
+      });
+    }
 
     function stopHeartbeat() {
       if (heartbeatTimer) {
@@ -1213,15 +1482,44 @@ AUDIENCE_HTML = (
             const invalid = Boolean(msg.data && msg.data.invalid);
             showPinPrompt(invalid ? "Mã PIN chưa đúng hoặc đã thay đổi. Vui lòng nhập lại." : "");
             return;
+          } else if (msg.type === "lang_switching") {
+            setSwitchingBanner(true, (msg.data && msg.data.lang) || selectedLang);
+            return;
+          } else if (msg.type === "lang_ready") {
+            setSwitchingBanner(false);
+            return;
+          } else if (msg.type === "detected_lang" && msg.data) {
+            detectedSourceLang = String(msg.data.detected_source_lang || "");
+            detectedSourceName = String(msg.data.name_vi || detectedSourceLang);
+            syncBrandSub();
+            return;
           } else if (msg.type === "status") {
             hidePinPrompt();
-            setConnState(msg.data && msg.data.listening ? "live" : "ready");
-            if (msg.data && typeof msg.data.display_frozen === "boolean") {
-              setFrozen(msg.data.display_frozen, msg.data.display_freeze_message);
+            const d = msg.data || {};
+            setConnState(d.listening ? "live" : "ready");
+            if (d.source_lang) hostSourceLang = d.source_lang;
+            if (d.source_lang_meta && d.source_lang_meta.name_vi) hostSourceName = d.source_lang_meta.name_vi;
+            if (d.target_lang) hostTargetLang = d.target_lang;
+            if (d.target_lang_meta && d.target_lang_meta.name_vi) hostTargetName = d.target_lang_meta.name_vi;
+            if (typeof d.detected_source_lang === "string") {
+              detectedSourceLang = d.detected_source_lang;
+              detectedSourceName = d.detected_source_name_vi || "";
             }
+            if (typeof d.translate_partials === "boolean") {
+              hostTranslatePartials = d.translate_partials;
+            }
+            if (!d.listening) {
+              partial = null;
+            }
+            syncBrandSub();
+            if (typeof d.display_frozen === "boolean") {
+              setFrozen(d.display_frozen, d.display_freeze_message);
+            }
+            render();
           } else if (msg.type === "display_freeze") {
             setFrozen(msg.data && msg.data.frozen, msg.data && msg.data.message);
           } else if (msg.type === "history") {
+            setSwitchingBanner(false);
             entries = (msg.data || []).slice(-120);
             if (entries.length === 0) partial = null;
             render();
@@ -1239,13 +1537,43 @@ AUDIENCE_HTML = (
               if (entries.length > 150) entries = entries.slice(-150);
             }
             render();
-          } else if (msg.type === "partial") {
+          } else if (msg.type === "partial" && msg.data) {
             const d = msg.data;
-            partial = { id: d.id, source_text: d.source_text };
-            renderLiveBar();
-          } else if (msg.type === "final") {
+            const same = partial && String(partial.id) === String(d.id);
+            partial = {
+              id: d.id,
+              source_text: d.source_text || "",
+              source_lang: d.source_lang || hostSourceLang,
+              target_lang: same ? partial.target_lang : (selectedLang === "follow" ? d.target_lang : selectedLang),
+              speaker: d.speaker || "",
+              translated_text: same ? partial.translated_text : "",
+              stable_text: same ? partial.stable_text : "",
+              unstable_text: same ? partial.unstable_text : "",
+            };
+            render();
+          } else if (msg.type === "partial_mt" && msg.data) {
+            const d = msg.data;
+            if (selectedLang !== "follow" && d.target_lang && d.target_lang !== selectedLang) {
+              return;
+            }
+            const same = partial && String(partial.id) === String(d.id);
+            partial = {
+              id: d.id,
+              source_text: same ? partial.source_text : (d.source_text || ""),
+              source_lang: d.source_lang || (same ? partial.source_lang : hostSourceLang),
+              target_lang: d.target_lang || selectedLang,
+              speaker: d.speaker || (same ? partial.speaker : ""),
+              translated_text: d.translated_text || "",
+              stable_text: d.stable_text || "",
+              unstable_text: d.unstable_text || "",
+            };
+            render();
+          } else if (msg.type === "final" && msg.data) {
             const e = msg.data;
-            if (partial && partial.id === e.id) partial = null;
+            if (selectedLang !== "follow" && e.target_lang && e.target_lang !== selectedLang) {
+              return;
+            }
+            if (partial && String(partial.id) === String(e.id)) partial = null;
             const idx = entries.findIndex(x => String(x.id) === String(e.id));
             if (idx >= 0) {
               entries[idx] = { ...entries[idx], ...e };
@@ -1260,6 +1588,7 @@ AUDIENCE_HTML = (
       sock.onclose = (ev) => {
         if (ws !== sock) return;
         stopHeartbeat();
+        setSwitchingBanner(false);
         if (ev && ev.code === 4403) {
           if (!pinBlocked) showPinPrompt("Phòng hội nghị yêu cầu mã PIN 4 số.");
           return;

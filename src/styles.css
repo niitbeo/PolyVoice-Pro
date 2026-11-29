@@ -5820,3 +5820,97 @@ html[data-theme="light"] .qr-tunnel-err {
   background: #ef4444;
   box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.28);
 }
+
+/* ---------- Cloud Auto-LID 4-Language Selector & Multi-Lang QR Stats ---------- */
+.cloud-auto-lang-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--inset-bg);
+  border: 1px solid var(--border);
+}
+
+.cloud-auto-lang-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.cloud-auto-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid rgba(220, 38, 38, 0.3);
+}
+
+.cloud-auto-lang-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cloud-lang-chip {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text-1);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.cloud-lang-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-0);
+}
+
+.cloud-lang-chip.active {
+  background: var(--accent-soft);
+  border-color: rgba(220, 38, 38, 0.5);
+  color: var(--accent-text);
+}
+
+.cloud-lang-chip:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.qr-lang-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.qr-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+}
+
+.qr-stat-pill.custom {
+  background: var(--accent-soft);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--accent-text);
+}

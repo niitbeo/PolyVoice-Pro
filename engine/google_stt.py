@@ -33,10 +33,28 @@ import httpx
 import numpy as np
 
 from asr_engine import ASROutput
+from languages import infer_text_nllb_lang
 
 logger = logging.getLogger("voicerecore.google_stt")
 
 GOOGLE_STT_V1_URL = "https://speech.googleapis.com/v1/speech:recognize"
+DEFAULT_GOOGLE_AUTO_LANGS: tuple[str, ...] = ("vie_Latn", "eng_Latn", "kor_Hang", "jpn_Jpan")
+_UNAMBIGUOUS_SCRIPT_LANGS: frozenset[str] = frozenset(
+    {
+        "vie_Latn",
+        "kor_Hang",
+        "jpn_Jpan",
+        "zho_Hans",
+        "zho_Hant",
+        "tha_Thai",
+        "lao_Laoo",
+        "khm_Khmr",
+        "rus_Cyrl",
+        "arb_Arab",
+        "mya_Mymr",
+        "hin_Deva",
+    }
+)
 
 NLLB_TO_GOOGLE_STT_LOCALE: dict[str, str] = {
     "vie_Latn": "vi-VN",
@@ -166,6 +184,7 @@ class GoogleCloudStreamingASR:
         sample_rate: int = 16000,
         vad_model_path: Optional[Path] = None,
         hotwords: Optional[list[str]] = None,
+        auto_langs: Optional[list[str]] = None,
         on_async_output: Optional[Callable[[ASROutput], None]] = None,
         on_fatal_error: Optional[Callable[[int, str], None]] = None,
         pause_commit_s: float = 0.52,
@@ -178,6 +197,10 @@ class GoogleCloudStreamingASR:
         self.sample_rate = sample_rate
         self.active_provider = "google-cloud-stt"
         self._hotwords = [h.strip() for h in (hotwords or []) if h and h.strip()][:80]
+        self._auto_langs = [
+            c.strip() for c in (auto_langs or list(DEFAULT_GOOGLE_AUTO_LANGS))
+            if c and c.strip() and c.strip() != "auto"
+        ][:4] or list(DEFAULT_GOOGLE_AUTO_LANGS)
         self._on_async_output = on_async_output
         self._on_fatal_error = on_fatal_error
         self._pause_commit_s = max(0.35, pause_commit_s)
@@ -244,6 +267,29 @@ class GoogleCloudStreamingASR:
             if target_lang:
                 self.target_lang = target_lang
 
+    def set_auto_langs(self, auto_langs: list[str]) -> None:
+        cleaned = [c.strip() for c in (auto_langs or []) if c and c.strip() and c.strip() != "auto"][:4]
+        with self._lock:
+            self._auto_langs = cleaned or list(DEFAULT_GOOGLE_AUTO_LANGS)
+
+    def _resolve_auto_locales(self, auto_langs: list[str], tgt_lang: str) -> tuple[str, list[str]]:
+        locales: list[str] = []
+        for code in auto_langs:
+            loc = NLLB_TO_GOOGLE_STT_LOCALE.get(code)
+            if loc and loc not in locales:
+                locales.append(loc)
+                if len(locales) >= 4:
+                    break
+        tgt_loc = NLLB_TO_GOOGLE_STT_LOCALE.get(tgt_lang)
+        if tgt_loc and tgt_loc not in locales and len(locales) < 4:
+            locales.append(tgt_loc)
+        for fallback_loc in ("vi-VN", "en-US", "ko-KR", "ja-JP"):
+            if len(locales) >= 4:
+                break
+            if fallback_loc not in locales:
+                locales.append(fallback_loc)
+        return (locales[0], locales[1:4])
+
     def is_speech_active(self) -> bool:
         with self._lock:
             return self._in_speech or self._speech_samples > 0
@@ -282,21 +328,22 @@ class GoogleCloudStreamingASR:
             src_lang = self.source_lang
             tgt_lang = self.target_lang
             phrases = list(self._hotwords)
+            auto_langs = list(self._auto_langs)
 
-        primary_locale = nllb_to_google_stt_locale(src_lang)
+        if src_lang == "auto":
+            primary_locale, alt_locales = self._resolve_auto_locales(auto_langs, tgt_lang)
+        else:
+            primary_locale = nllb_to_google_stt_locale(src_lang)
+            alt_locales = []
+
         cfg: dict = {
             "encoding": "LINEAR16",
             "sampleRateHertz": self.sample_rate,
             "languageCode": primary_locale,
             "enableAutomaticPunctuation": True,
         }
-        if src_lang == "auto":
-            alt_locales: list[str] = []
-            for cand in ("en-US", "vi-VN", nllb_to_google_stt_locale(tgt_lang)):
-                if cand != primary_locale and cand not in alt_locales:
-                    alt_locales.append(cand)
-            if alt_locales:
-                cfg["alternativeLanguageCodes"] = alt_locales[:3]
+        if src_lang == "auto" and alt_locales:
+            cfg["alternativeLanguageCodes"] = alt_locales[:3]
 
         if phrases and is_final:
             cfg["speechContexts"] = [{"phrases": phrases[:80], "boost": 8.0}]
@@ -335,7 +382,17 @@ class GoogleCloudStreamingASR:
                 if tr:
                     parts.append(tr)
         transcript = " ".join(parts).strip()
-        det_nllb = google_locale_to_nllb(det_locale, fallback=src_lang if src_lang != "auto" else "vie_Latn") if det_locale else ""
+        det_nllb = google_locale_to_nllb(det_locale, fallback="") if det_locale else ""
+        if src_lang == "auto" and transcript:
+            script_guess = infer_text_nllb_lang(transcript)
+            if not det_nllb:
+                det_nllb = script_guess
+            elif script_guess in _UNAMBIGUOUS_SCRIPT_LANGS and script_guess != det_nllb:
+                # Script-level verification prevents short Hangul/Kana/Vietnamese utterances
+                # from being mislabeled as en-US when Google STT v1 falls back to primary locale.
+                det_nllb = script_guess
+        elif not det_nllb and src_lang != "auto":
+            det_nllb = src_lang
         return (transcript, ms, det_nllb)
 
     def _spawn_partial_worker(self, pcm_snap: np.ndarray, turn_seq: int) -> None:

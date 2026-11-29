@@ -90,6 +90,9 @@ def _ensure_writable_dir(preferred: Path) -> Path:
     return preferred
 
 
+_MACOS_SF_DATALESS = 0x40000000
+
+
 class SessionLogger:
     def __init__(self, logs_dir: Path | None = None) -> None:
         self.logs_dir = _ensure_writable_dir(Path(logs_dir or DEFAULT_LOGS_DIR))
@@ -274,37 +277,52 @@ class SessionLogger:
             active_name = self._txt_path.name if self._txt_path is not None else ""
         items: list[dict] = []
         try:
-            txt_files = sorted(
-                self.logs_dir.glob("*.txt"),
-                key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
-                reverse=True,
-            )
+            all_entries = list(self.logs_dir.iterdir())
         except OSError:
             return []
 
-        for p in txt_files[: max(1, min(200, int(limit)))]:
+        srt_names = {p.name for p in all_entries if p.name.lower().endswith(".srt")}
+        txt_with_stat: list[tuple[Path, os.stat_result]] = []
+        for p in all_entries:
+            if not p.name.lower().endswith(".txt"):
+                continue
             try:
                 st = p.stat()
-                srt_p = p.with_suffix(".srt")
+                txt_with_stat.append((p, st))
+            except OSError:
+                continue
+        txt_with_stat.sort(key=lambda pair: pair[1].st_mtime, reverse=True)
+
+        for p, st in txt_with_stat[: max(1, min(200, int(limit)))]:
+            try:
+                srt_name = f"{p.stem}.srt"
+                has_srt = srt_name in srt_names
                 preview = ""
                 direction = ""
-                with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                    for _ in range(30):
-                        line = fh.readline()
-                        if not line:
+                # macOS iCloud Drive offloads old ~/Documents files with SF_DATALESS (0x40000000).
+                # Opening a dataless file synchronously blocks on iCloud download (hanging offline
+                # conference halls for 20-60s!). Skip preview read for dataless stubs until opened!
+                is_dataless = bool(getattr(st, "st_flags", 0) & _MACOS_SF_DATALESS)
+                if is_dataless:
+                    preview = "(Lưu trên iCloud — bấm để tải và xem)"
+                else:
+                    with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                        for _ in range(30):
+                            line = fh.readline()
+                            if not line:
+                                break
+                            s = line.strip()
+                            if not s or s.startswith("==="):
+                                continue
+                            if s.startswith("Hướng dịch:"):
+                                direction = s.replace("Hướng dịch:", "").strip()
+                                continue
+                            preview = s[:140]
                             break
-                        s = line.strip()
-                        if not s or s.startswith("==="):
-                            continue
-                        if s.startswith("Hướng dịch:"):
-                            direction = s.replace("Hướng dịch:", "").strip()
-                            continue
-                        preview = s[:140]
-                        break
                 items.append(
                     {
                         "filename": p.name,
-                        "srt_filename": srt_p.name if srt_p.is_file() else "",
+                        "srt_filename": srt_name if has_srt else "",
                         "modified_ts": st.st_mtime,
                         "modified_str": time.strftime("%d/%m/%Y %H:%M", time.localtime(st.st_mtime)),
                         "size_bytes": st.st_size,
